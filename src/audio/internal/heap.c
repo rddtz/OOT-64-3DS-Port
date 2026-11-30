@@ -963,6 +963,10 @@ void AudioHeap_Init(void) {
 
     // audio buffer parameters
     gAudioCtx.audioBufferParameters.samplingFrequency = spec->samplingFrequency;
+#ifdef __DSI__
+    // DSi: the mixer runs on the ARM9; half the output rate halves its cost (resampleRate follows)
+    gAudioCtx.audioBufferParameters.samplingFrequency = spec->samplingFrequency / 2;
+#endif
     gAudioCtx.audioBufferParameters.aiSamplingFrequency =
         osAiSetFrequency(gAudioCtx.audioBufferParameters.samplingFrequency);
     gAudioCtx.audioBufferParameters.samplesPerFrameTarget =

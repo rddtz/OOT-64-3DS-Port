@@ -557,7 +557,16 @@ void Graph_ThreadEntry(void* arg0) {
 
         PortDbg("graph: entering inner loop");
         while (GameState_IsRunning(gameState)) {
-            { static int _ht=0; if ((_ht++ % 20)==0) PortDbg("graph: frame tick"); }
+            {
+                static int _ht = 0;
+#ifdef __DSI__
+                extern unsigned gDsiFramesDropped;
+                extern void PortDbgX(const char*, unsigned);
+                if ((_ht++ % 20) == 0) PortDbgX("graph: tick, dropped", gDsiFramesDropped);
+#else
+                if ((_ht++ % 20) == 0) PortDbg("graph: frame tick");
+#endif
+            }
             Graph_Update(&gfxCtx, gameState);
         }
         PortDbg("graph: inner loop exited");

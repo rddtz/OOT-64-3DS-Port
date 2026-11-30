@@ -122,7 +122,13 @@ void KaleidoSetup_Update(PlayState* play) {
             pauseCtx->mainState = PAUSE_MAIN_STATE_SWITCHING_PAGE;
 
             //! @bug REG collision, ZREG(48) is also R_START_LABEL_SCALE for NTSC and R_START_LABEL_DD(0) for PAL
+#ifdef __DSI__
+            // PORT (2026-11-30): ZREG(48) is still 0 at the first pause on DSi (the START label sets it only
+            // while paused), which took this branch and opened the page right of the requested one
+            if (0) {
+#else
             if (ZREG(48) == 0) {
+#endif
                 // Never reached, unused, and the data would be wrong anyway
                 // (scrolling left from this would not bring to the initial page)
                 pauseCtx->eye.x = sKaleidoSetupUnusedEyeX[pauseCtx->pageIndex];

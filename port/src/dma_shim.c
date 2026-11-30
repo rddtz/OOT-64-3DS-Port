@@ -37,7 +37,9 @@ void PortDma_Init(const char* romPath) {
     sRomSize = (u32)ftell(sRomFile);
     fseek(sRomFile, 0, SEEK_SET);
     fprintf(stderr, "[dma] rom streaming: %u bytes\n", sRomSize);
+#ifndef __DSI__ /* 4.8 MB is a third of the DSi's RAM: audio DMAs stream from the SD card */
     PortDma_CacheAudio();
+#endif
 }
 
 static void ReadRom(void* dst, uintptr_t vrom, u32 n) {
@@ -255,9 +257,15 @@ s32 DmaMgr_AudioDmaHandler(OSPiHandle* pihandle, OSIoMesg* mb, s32 direction) {
  * file on the SD card so saves survive power-off. Called from the osEPiStartDma
  * shim (ultra_shims2.c) for any DMA in the [0x08000000, 0x08008000) window —
  * that shim is the only place that still has the read/write `direction`. */
+#ifdef __DSI__
+#define SRAM_FILE      "sd:/oot/save.bin"
+#define SRAM_TMP       "sd:/oot/save.tmp"
+#define SRAM_BAK       "sd:/oot/save.bak"
+#else
 #define SRAM_FILE      "sdmc:/3ds/oot/save.bin"
 #define SRAM_TMP       "sdmc:/3ds/oot/save.tmp"
 #define SRAM_BAK       "sdmc:/3ds/oot/save.bak"
+#endif
 #define PORT_SRAM_SIZE 0x8000u
 static u8 sSram[PORT_SRAM_SIZE];
 static int sSramLoaded = 0;

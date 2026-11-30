@@ -125,6 +125,10 @@ extern int svcQueryMemory(PortMemInfo* info, unsigned* pageFlags, unsigned addr)
  * buffer). On N64 that just reads other RDRAM (garbage audio); on 3DS hardware unmapped memory
  * faults (Azahar only logs it). Regions are cached so this is ~free per command. */
 static int ext_range_ok(u32 addr, u32 len) {
+#ifdef __DSI__
+    /* DSi: main RAM 0x02000000-0x02FFFFFF (16 MB) */
+    return addr >= 0x02000000u && addr + len <= 0x03000000u && addr + len >= addr;
+#endif
     static u32 sBase[4], sEnd[4];
     static int sNext = 0;
     PortMemInfo mi;

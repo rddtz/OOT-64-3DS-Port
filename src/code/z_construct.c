@@ -218,6 +218,7 @@ void Message_Init(PlayState* play) {
     Font* font = &msgCtx->font;
 
     Message_SetTables();
+    PortDbg("msg: tables");
 
     play->msgCtx.ocarinaMode = OCARINA_MODE_00;
 
@@ -227,6 +228,7 @@ void Message_Init(PlayState* play) {
     msgCtx->textColorAlpha = 255;
 
     View_Init(&msgCtx->view, play->state.gfxCtx);
+    PortDbg("msg: view");
 
     msgCtx->textboxSegment = GAME_STATE_ALLOC(&play->state, TEXTBOX_SEGMENT_SIZE, "../z_construct.c", 349);
 
@@ -235,7 +237,9 @@ void Message_Init(PlayState* play) {
     PRINTF(T("吹き出しgame_alloc=%x\n", "Textbox game_alloc=%x\n"), TEXTBOX_SEGMENT_SIZE);
     ASSERT(msgCtx->textboxSegment != NULL, "message->fukidashiSegment != NULL", "../z_construct.c", 352);
 
+    PortDbgX("msg: textbox", (unsigned)(uintptr_t)msgCtx->textboxSegment);
     Font_LoadOrderedFont(font);
+    PortDbg("msg: font");
 
     YREG(31) = 0;
 }

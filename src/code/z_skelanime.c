@@ -910,7 +910,7 @@ void AnimTaskQueue_AddLoadPlayerFrame(PlayState* play, LinkAnimationHeader* anim
         s32 pad;
 
         osCreateMesgQueue(&task->data.loadPlayerFrame.msgQueue, &task->data.loadPlayerFrame.msg, 1);
-#ifdef __3DS__
+#if defined(__3DS__) && !defined(__DSI__) /* DSi: N64 layout and segment addresses, the N64 DMA works */
         /* PORT: on the N64 the animation header's `segment` field is a segment-07
          * VROM offset that gets DMA'd from link_animetion. On this port the decomp's
          * asset relocation rewrites it to a *native little-endian pointer* to the

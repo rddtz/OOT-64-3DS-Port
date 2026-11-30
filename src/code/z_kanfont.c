@@ -66,7 +66,26 @@ void Font_LoadOrderedFont(Font* font) {
     u16* msgBufWide;
 
 #if OOT_NTSC && !PLATFORM_IQUE
-#ifdef __3DS__
+#if defined(__DSI__)
+    /* DSi: asset symbols are 0xF-tagged segment addresses (not readable memory) and the message data keeps the
+     * N64 layout, so the N64 DMA works; the wide chars are stored big-endian (hi, lo bytes): swap them. */
+    {
+        s32 n;
+        font->msgOffset = SEGMENT_OFFSET((uintptr_t)_message_0xFFFC_jpn);
+        size = font->msgLength = _message_0xFFFD_jpn - _message_0xFFFC_jpn;
+        if (size <= 0 || size > (s32)sizeof(font->msgBufWide) - 2) {
+            size = font->msgLength = sizeof(font->msgBufWide) - 2;
+        }
+        len = (u32)size / 2;
+        DMA_REQUEST_SYNC(font->msgBufWide, (uintptr_t)_jpn_message_data_staticSegmentRomStart + font->msgOffset,
+                         size, "../z_kanfont.c", UNK_LINE);
+        for (n = 0; n < len; n++) {
+            u16 w = font->msgBufWide[n];
+            font->msgBufWide[n] = (u16)((w << 8) | (w >> 8));
+        }
+        font->msgBufWide[len] = MESSAGE_WIDE_END;
+    }
+#elif defined(__3DS__)
     /* PORT: On N64 the _message_0xXXXX_jpn markers are contiguous, in message-index
      * order, inside one ROM segment, so `_message_0xFFFD_jpn - _message_0xFFFC_jpn`
      * is message 0xFFFC's byte length and a single segment-offset DMA loads it.

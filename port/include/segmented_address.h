@@ -19,7 +19,23 @@ extern char __end__[]; /* top of the loaded binary image (3dsx linker symbol) */
 static inline void* PortSegmentedToVirtual(uintptr_t addr) {
     uintptr_t v;
 
-#ifdef __3DS__
+#if defined(__DSI__)
+    /* DSi: asset data is the N64 data in ARM byte order, linked at segment addresses tagged with 0xF in the
+     * top nibble (tools/mkvrom.py), so a segment reference never looks like a RAM pointer. */
+    if (addr >= 0xF0000000u) {
+        return (void*)(gSegments[SEGMENT_NUMBER(addr)] + SEGMENT_OFFSET(addr));
+    }
+    if (addr >= 0x80000000u) {
+        return (void*)(addr & 0x1FFFFFFFu); /* a KSEG constant in the code */
+    }
+    /* RAM (0x02xxxxxx main, 0x01FF8000 ITCM) passes through; any other 0x0Yxxxxxx is a segment constant
+     * written in the code without the tag */
+    if (addr >= 0x01000000u && addr < 0x10000000u && !(addr >= 0x01FF8000u && addr < 0x03000000u) &&
+        gSegments[SEGMENT_NUMBER(addr)] != 0) {
+        return (void*)(gSegments[SEGMENT_NUMBER(addr)] + SEGMENT_OFFSET(addr));
+    }
+    return (void*)addr;
+#elif defined(__3DS__)
     /* 3DS: host RAM is at physical-equivalent addresses below 0x80000000; there
      * is no emulated RDRAM at 0x80000000. KSEG pointers strip to host physical;
      * native pointers pass through; segment refs resolve via gSegments (host). */

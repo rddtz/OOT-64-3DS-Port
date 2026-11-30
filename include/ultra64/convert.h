@@ -11,7 +11,14 @@
 
 /* PORT native guard: 3DS host pointers pass through; N64/GC/iQue keep the stock
  * macros so the ROM byte-matches. */
-#ifdef __3DS__
+#if defined(__DSI__)
+/* DSi: RAM pointers are used as they are (no KSEG); segment addresses (0xF tag) are not pointers */
+#define OS_K0_TO_PHYSICAL(x)    ((u32)(x))
+#define OS_K1_TO_PHYSICAL(x)    ((u32)(x))
+
+#define OS_PHYSICAL_TO_K0(x)    ((void*)(u32)(x))
+#define OS_PHYSICAL_TO_K1(x)    ((void*)(u32)(x))
+#elif defined(__3DS__)
 #define OS_K0_TO_PHYSICAL(x)    ((u32)(x) >= 0x80000000u ? (u32)((char*)(x)-0x80000000) : (u32)(x))
 #define OS_K1_TO_PHYSICAL(x)    ((u32)(x) >= 0xA0000000u ? (u32)((char*)(x)-0xA0000000) : (u32)(x))
 

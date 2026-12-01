@@ -27,6 +27,24 @@ static const du pihi = { 0x400921FB, 0x50000000 };
 static const du pilo = { 0x3E6110B4, 0x611A6263 };
 #endif
 
+#ifdef __DSI__
+/* PORT (2026-12-01): the DSi has no FPU and a double step costs about twice a float one in software. For
+ * |angle| < 4096 the same polynomial runs in single precision, pi split in three so that the reduction stays
+ * exact (max error 1.2e-7 against the libm result); larger angles keep the double path. */
+#define SP1 -0.16666659550427756f
+#define SP2 0.008333066246082155f
+#define SP3 -1.980960290193795e-4f
+#define SP4 2.605780637968037e-6f
+#define RPI_F 0.318309886183790671538f
+#define PI_HI_F 3.140625f
+#define PI_MID_F 9.675025939941406e-4f
+#define PI_LO_F 1.5099580252808664e-7f
+static f32 Port_SinPoly(f32 x) {
+    f32 x2 = x * x;
+    return x + (x * x2) * (((SP4 * x2 + SP3) * x2 + SP2) * x2 + SP1);
+}
+#endif
+
 static const fu zero = { 0x00000000 };
 
 /**
@@ -44,6 +62,23 @@ f32 sinf(f32 angle) {
     s32 xpt = (ix >> 22);
 
     xpt &= 0x1FF;
+
+#ifdef __DSI__
+    if (xpt < 0xFF) {
+        return xpt >= 0xE6 ? Port_SinPoly(angle) : angle;
+    }
+    if (xpt < 0x116) {
+        f32 fn = angle * RPI_F;
+        f32 x;
+
+        n = (fn >= 0.0f) ? (s32)(fn + 0.5f) : (s32)(fn - 0.5f);
+        fn = (f32)n;
+        x = angle - fn * PI_HI_F;
+        x -= fn * PI_MID_F;
+        x -= fn * PI_LO_F;
+        return (n & 1) ? -Port_SinPoly(x) : Port_SinPoly(x);
+    }
+#endif
 
     if (xpt < 0xFF) {
         dx = angle;

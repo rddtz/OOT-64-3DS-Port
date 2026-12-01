@@ -42,10 +42,63 @@ void PortDma_Init(const char* romPath) {
 #endif
 }
 
-static void ReadRom(void* dst, uintptr_t vrom, u32 n) {
+static void ReadRomFile(void* dst, uintptr_t vrom, u32 n) {
     fseek(sRomFile, (long)vrom, SEEK_SET);
     fread(dst, 1, n, sRomFile);
 }
+
+#ifdef __DSI__
+/* PORT (2026-12-01): the DSi cannot hold the audio segments in RAM (PortDma_CacheAudio), so the many small audio
+ * DMAs of every audio update went to the file (NitroFS / SD card) one by one. Small reads now go through a 1 MB
+ * cache of 4 KB ROM blocks (4-way, least recently used out): sample data and per-frame animation reads repeat. */
+#define RC_SHIFT 12
+#define RC_BLOCK (1u << RC_SHIFT)
+#define RC_WAYS 4
+#define RC_SETS 64
+#define RC_MAX_READ 0x4000 /* larger reads (scene and object loads) go straight to the file */
+static u8* sRcData;
+static u32 sRcTag[RC_SETS * RC_WAYS]; /* block number + 1, 0 = empty */
+static u32 sRcUse[RC_SETS * RC_WAYS];
+static u32 sRcClock;
+
+static const u8* RomCache_Block(u32 blk) {
+    u32 set = (blk & (RC_SETS - 1)) * RC_WAYS, i, victim = set;
+    for (i = set; i < set + RC_WAYS; i++) {
+        if (sRcTag[i] == blk + 1) {
+            sRcUse[i] = ++sRcClock;
+            return sRcData + i * RC_BLOCK;
+        }
+        if (sRcUse[i] < sRcUse[victim]) victim = i;
+    }
+    {
+        u32 start = blk << RC_SHIFT, n = RC_BLOCK;
+        if (start + n > sRomSize) n = sRomSize - start;
+        ReadRomFile(sRcData + victim * RC_BLOCK, start, n);
+    }
+    sRcTag[victim] = blk + 1;
+    sRcUse[victim] = ++sRcClock;
+    return sRcData + victim * RC_BLOCK;
+}
+
+static void ReadRom(void* dst, uintptr_t vrom, u32 n) {
+    u8* d = dst;
+    if (sRcData == NULL) {
+        sRcData = malloc(RC_SETS * RC_WAYS * RC_BLOCK);
+    }
+    if (sRcData == NULL || n > RC_MAX_READ || vrom + n > sRomSize) {
+        ReadRomFile(dst, vrom, n);
+        return;
+    }
+    while (n != 0) {
+        u32 off = vrom & (RC_BLOCK - 1), take = RC_BLOCK - off;
+        if (take > n) take = n;
+        memcpy(d, RomCache_Block(vrom >> RC_SHIFT) + off, take);
+        d += take, vrom += take, n -= take;
+    }
+}
+#else
+#define ReadRom ReadRomFile
+#endif
 #define ROM_READY() (sRomFile != NULL)
 
 /* PORT (2026-09-29): the audio engine streams cartridge-medium samples with many small DMAs every audio

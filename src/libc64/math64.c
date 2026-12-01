@@ -136,6 +136,35 @@ f32 Math_FAtanContFracF(f32 x) {
     }
 #endif
 
+#if PLATFORM_N64 && defined(__DSI__)
+    // PORT: the 24-step continued fraction costs 24 soft-float divisions (top float cost in the DSi profile).
+    // Same value to float precision: atan(x) = pi/4 + atan((x - 1) / (x + 1)) above tan(pi/8), then the odd
+    // series to x^15 (remainder < 2e-8 for |t| <= tan(pi/8)).
+    {
+        f32 t = x < 0.0f ? -x : x;
+        f32 base = 0.0f;
+        f32 t2;
+
+        if (t > 0.41421356f) {
+            t = (t - 1.0f) / (t + 1.0f);
+            base = M_PI / 4;
+        }
+        t2 = SQ(t);
+        conv = base + t * (1.0f + t2 * (-1.0f / 3 + t2 * (1.0f / 5 + t2 * (-1.0f / 7 + t2 * (1.0f / 9 +
+                       t2 * (-1.0f / 11 + t2 * (1.0f / 13 + t2 * (-1.0f / 15))))))));
+        if (x < 0.0f) {
+            conv = -conv;
+        }
+        if (sector > 0) {
+            return M_PI / 2 - conv;
+        } else if (sector < 0) {
+            return -M_PI / 2 - conv;
+        } else {
+            return conv;
+        }
+    }
+#endif
+
     sq = SQ(x);
     conv = 0.0f;
 

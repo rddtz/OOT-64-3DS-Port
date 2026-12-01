@@ -193,7 +193,18 @@ static void Dma_Copy(void* ram, uintptr_t vrom, u32 size) {
     }
 #endif
     Dma_Copy_Impl(ram, vrom, size);
+#ifdef __DSI__
+    {
+        /* PORT (2026-12-01): the audio engine's many DMAs land in its heap, which never holds a texture: no
+         * texture cache scan (512 entries) for them */
+        extern u8 gAudioHeap[0x38000];
+        if ((u8*)ram < gAudioHeap || (u8*)ram + size > gAudioHeap + sizeof(gAudioHeap)) {
+            gfx_texture_cache_invalidate_range(ram, size);
+        }
+    }
+#else
     gfx_texture_cache_invalidate_range(ram, size);
+#endif
 #ifdef __3DS__
     {
         extern void Port3ds_PumpAudioInLoad(void);

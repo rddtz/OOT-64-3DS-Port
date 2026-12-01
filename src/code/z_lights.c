@@ -102,6 +102,25 @@ void Lights_BindPoint(Lights* lights, LightParams* params, Vec3f* vec) {
     f32 scale;
     Light* light;
 
+#if PLATFORM_N64 && defined(__DSI__)
+    /* PORT (2026-12-01): every actor tests every light in software float; an integer test rejects the lights
+     * out of range first. Truncating vec moves the distance by less than 2, so only lights the float test
+     * below would also reject are dropped. */
+    if (vec != NULL) {
+        s32 r = (params->point.radius < 0 ? -params->point.radius : params->point.radius) + 2;
+        s32 dx = params->point.x - (s32)vec->x;
+        s32 dy = params->point.y - (s32)vec->y;
+        s32 dz = params->point.z - (s32)vec->z;
+
+        if (dx > r || dx < -r || dy > r || dy < -r || dz > r || dz < -r) {
+            return;
+        }
+        if ((s64)dx * dx + (s64)dy * dy + (s64)dz * dz > (s64)r * r) {
+            return;
+        }
+    }
+#endif
+
     if (vec != NULL) {
         xDiff = params->point.x - vec->x;
         yDiff = params->point.y - vec->y;

@@ -990,6 +990,12 @@ void AudioHeap_Init(void) {
     gAudioCtx.sampleDmaBufSize2 = spec->sampleDmaBufSize2;
 
     gAudioCtx.numNotes = spec->numNotes;
+#ifdef __DSI__
+    // DSi: the ARM9 mixes every voice in software; 16 voices keep the mixer within the frame budget
+    if (gAudioCtx.numNotes > 16) {
+        gAudioCtx.numNotes = 16;
+    }
+#endif
     gAudioCtx.audioBufferParameters.numSequencePlayers = spec->numSequencePlayers;
     if (gAudioCtx.audioBufferParameters.numSequencePlayers > 4) {
         gAudioCtx.audioBufferParameters.numSequencePlayers = 4;
@@ -1079,6 +1085,9 @@ void AudioHeap_Init(void) {
     }
 
     gAudioCtx.numSynthesisReverbs = spec->numReverbs;
+#ifdef DSI_NO_REVERB
+    gAudioCtx.numSynthesisReverbs = 0;
+#endif
     for (i = 0; i < gAudioCtx.numSynthesisReverbs; i++) {
         ReverbSettings* settings = &spec->reverbSettings[i];
         SynthesisReverb* reverb = &gAudioCtx.synthesisReverbs[i];

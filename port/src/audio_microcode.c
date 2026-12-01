@@ -35,14 +35,34 @@ int gPortAudioSimd = 1; /* settings audio_simd=0: the scalar ADPCM / envelope / 
 /* 4 KiB of RSP DMEM plus slack on both sides. Every DMEM length is capped at DMEM_SIZE
  * (DMEM_LEN) and addresses wrap at 4 KiB like the RSP's, so even a bogus command (the engine
  * can emit a ~64 KiB aClearBuffer when a note's play position runs past its loop end) stays
- * inside this array instead of trashing neighbouring variables. */
+ * inside this array instead of trashing neighbouring variables. Writes are also capped at the end of the
+ * array (DMEM_FIT; a no-op with the 3DS's 8 KiB slack). */
 #define DMEM_SIZE 0x1000
-#define DMEM_SLACK 0x2000
 #define DMEM_LEN(n) ((u32)(n) > DMEM_SIZE ? DMEM_SIZE : (u32)(n))
+#if defined(__DSI__)
+/* PORT PERF (DSi): DMEM in DTCM (no wait states, never evicted from the 4 KiB data cache), so the slack is
+ * small: the resample writes 16 bytes before its input, the envmixer up to 0x1f0 bytes past 0xff0 */
+#define DMEM_SLACK 0x20
+#define DMEM_POST 0x200
+#ifdef DSI_DMEM_DTCM /* ~3 ms/frame faster, but leaves the main stack (also in DTCM) only ~1.7 KB headroom */
+#define DMEM_SECTION __attribute__((section(".sbss"), aligned(32)))
+#else
+#define DMEM_SECTION __attribute__((aligned(32)))
+#endif
+#else
+#define DMEM_SLACK 0x2000
+#define DMEM_POST 0x2000
+#define DMEM_SECTION
+#endif
 static union {
-    s16 as_s16[(DMEM_SLACK + DMEM_SIZE + DMEM_SLACK) / 2];
-    u8 as_u8[DMEM_SLACK + DMEM_SIZE + DMEM_SLACK];
-} sDmem;
+    s16 as_s16[(DMEM_SLACK + DMEM_SIZE + DMEM_POST) / 2];
+    u8 as_u8[DMEM_SLACK + DMEM_SIZE + DMEM_POST];
+} sDmem DMEM_SECTION;
+/* n capped so that n bytes written at DMEM address a stay in the array, in steps of g bytes */
+#define DMEM_FIT(a, n, g)                                                                                     \
+    ((s32)(n) < (s32)((DMEM_SIZE + DMEM_POST - ((a) & (DMEM_SIZE - 1))) & ~((g) - 1))                          \
+         ? (s32)(n)                                                                                           \
+         : (s32)((DMEM_SIZE + DMEM_POST - ((a) & (DMEM_SIZE - 1))) & ~((g) - 1)))
 #define BUF_U8(a) (sDmem.as_u8 + DMEM_SLACK + ((a) & (DMEM_SIZE - 1)))
 #define BUF_S16(a) ((s16*)BUF_U8((a) & ~1))
 
@@ -71,7 +91,7 @@ static u32 sAdpcmPk[8][8][5];
 static u8 sAdpcmPkValid;
 #endif
 
-static const s16 resample_table[64][4] = {
+static const s16 resample_table[64][4] __attribute__((aligned(8))) = {
     { 0x0c39, 0x66ad, 0x0d46, 0xffdf }, { 0x0b39, 0x6696, 0x0e5f, 0xffd8 }, { 0x0a44, 0x6669, 0x0f83, 0xffd0 },
     { 0x095a, 0x6626, 0x10b4, 0xffc8 }, { 0x087d, 0x65cd, 0x11f0, 0xffbf }, { 0x07ab, 0x655e, 0x1338, 0xffb6 },
     { 0x06e4, 0x64d9, 0x148c, 0xffac }, { 0x0628, 0x643f, 0x15eb, 0xffa1 }, { 0x0577, 0x638f, 0x1756, 0xff96 },
@@ -112,6 +132,26 @@ static inline s16 clamp16(s32 v) {
     return (s16)v;
 #endif
 }
+
+#if defined(__DSI__)
+/* PORT PERF (DSi): ARMv5TE DSP paths for the ARM946E-S (no ARMv6 SIMD: no SSAT, SMLAD, QADD16). SMLAxy multiplies
+ * two selected 16-bit halves and accumulates in one cycle; QADD saturates a 32-bit sum. All of them give the same
+ * samples as the scalar loops (32-bit sums only where they provably cannot overflow, or wrap as the scalar ones do). */
+/* acc += half(a) * half(b), the halves picked by constant flags (0 = bottom, 1 = top) */
+static inline __attribute__((always_inline)) s32 mla16(u32 a, int at, u32 b, int bt, s32 acc) {
+    if (at) return bt ? __builtin_arm_smlatt(a, b, acc) : __builtin_arm_smlatb(a, b, acc);
+    return bt ? __builtin_arm_smlatb(b, a, acc) : __builtin_arm_smlabb(a, b, acc);
+}
+/* clamp16(v >> 15) for any s32 v: 2 * v saturated to 32 bits, top half */
+#define SAT16_SHR15(v) (__builtin_arm_qadd((v), (v)) >> 16)
+/* clamp16(v) without branches on ARM: (v >> 15) is 0 or -1 exactly when v fits */
+static inline __attribute__((always_inline)) s32 sat16(s32 v) {
+    if ((v >> 15) != (v >> 31)) v = (v >> 31) ^ 0x7fff;
+    return v;
+}
+/* (a * bottom half of b) >> 16 of the 48-bit product (envelope volume x sample) */
+#define SMULWB(a, b) __builtin_arm_smlawb((a), (b), 0)
+#endif
 
 /* ---- RDRAM address validation --------------------------------------------------------- */
 
@@ -178,12 +218,14 @@ static s16* ext_state(u32 addr) {
 /* ---- commands ------------------------------------------------------------------------- */
 
 static void aClearBufferImpl(u16 addr, s32 nbytes) {
-    nbytes = DMEM_LEN(ROUND_UP_16(nbytes));
+    nbytes = DMEM_FIT(addr, DMEM_LEN(ROUND_UP_16(nbytes)), 16);
     memset(BUF_U8(addr), 0, nbytes);
 }
 
 static void aLoadBufferImpl(u32 src, u16 dest_addr, u16 nbytes) {
-    const void* s = ext_ptr(src, nbytes);
+    const void* s;
+    nbytes = DMEM_FIT(dest_addr, nbytes, 16);
+    s = ext_ptr(src, nbytes);
     if (s == NULL) { /* N64 would load garbage; load silence */
         memset(BUF_U8(dest_addr), 0, nbytes);
         return;
@@ -215,7 +257,7 @@ static void aSetBufferImpl(u16 in, u16 out, u16 nbytes) {
 }
 
 static void aInterleaveImpl(u16 dest, u16 left, u16 right, u16 c) {
-    int count = ROUND_UP_8(c) / sizeof(s16) / 4;
+    int count = DMEM_FIT(dest, 2 * ROUND_UP_8(c), 16) / 16; /* 8 output samples each */
     s16* l = BUF_S16(left);
     s16* r = BUF_S16(right);
     s16* d = BUF_S16(dest);
@@ -231,7 +273,7 @@ static void aInterleaveImpl(u16 dest, u16 left, u16 right, u16 c) {
 }
 
 static void aDMEMMoveImpl(u16 in_addr, u16 out_addr, s32 nbytes) {
-    nbytes = DMEM_LEN(ROUND_UP_16(nbytes));
+    nbytes = DMEM_FIT(out_addr, DMEM_LEN(ROUND_UP_16(nbytes)), 16);
     memmove(BUF_U8(out_addr), BUF_U8(in_addr), nbytes);
 }
 
@@ -278,6 +320,56 @@ static void adpcm_dec_scalar(u8 flags, const u8* in, s16* out, s32 nbytes) {
         nbytes -= 16 * sizeof(s16);
     }
 }
+
+#if defined(__DSI__)
+/* The sums of adpcm_dec_scalar with SMLAxy on packed pairs: codebook rows (t0[j], t1[j]), inputs ins[k] and the
+ * two previous samples are 16-bit halves of words, the << 11 term is ins[j] * 0x800. The 32-bit accumulation
+ * wraps exactly like the scalar s32 one. */
+static void adpcm_dec_dsp(u8 flags, const u8* in, s16* out, s32 nbytes) {
+    while (nbytes > 0) {
+        u32 shift = *in >> 4;
+        const u16* tb = (const u16*)rspa.adpcm_table[*in++ & 7];
+        u32 T0[4], T1[4];
+        int i, j, k;
+#pragma GCC unroll 4
+        for (j = 0; j < 4; j++) {
+            T0[j] = tb[2 * j] | ((u32)tb[2 * j + 1] << 16);
+            T1[j] = tb[8 + 2 * j] | ((u32)tb[8 + 2 * j + 1] << 16);
+        }
+        for (i = 0; i < 2; i++) {
+            u32 I[4];
+            u32 P = (u16)out[-2] | ((u32)(u16)out[-1] << 16); /* (prev2, prev1) */
+            if (flags & 4) {
+#pragma GCC unroll 2
+                for (j = 0; j < 2; j++) {
+                    u32 b = (u32)*in++ << 24;
+                    I[2 * j] = ((u32)(((s32)b >> 30) << shift) & 0xffff) | ((u32)(((s32)(b << 2) >> 30) << shift) << 16);
+                    I[2 * j + 1] =
+                        ((u32)(((s32)(b << 4) >> 30) << shift) & 0xffff) | ((u32)(((s32)(b << 6) >> 30) << shift) << 16);
+                }
+            } else {
+#pragma GCC unroll 4
+                for (j = 0; j < 4; j++) {
+                    u32 b = (u32)*in++ << 24;
+                    I[j] = ((u32)(((s32)b >> 28) << shift) & 0xffff) | ((u32)(((s32)(b << 4) >> 28) << shift) << 16);
+                }
+            }
+#pragma GCC unroll 8
+            for (j = 0; j < 8; j++) {
+                s32 acc = mla16(T0[j >> 1], j & 1, P, 0, 0);
+                acc = mla16(T1[j >> 1], j & 1, P, 1, acc);
+                acc = mla16(I[j >> 1], j & 1, 0x800, 0, acc);
+#pragma GCC unroll 8
+                for (k = 0; k < j; k++) {
+                    acc = mla16(T1[(j - k - 1) >> 1], (j - k - 1) & 1, I[k >> 1], k & 1, acc);
+                }
+                *out++ = (s16)sat16(acc >> 11);
+            }
+        }
+        nbytes -= 16 * sizeof(s16);
+    }
+}
+#endif
 
 #if defined(__3DS__) && defined(__ARM_ARCH_6K__)
 static void adpcm_pack(int t) {
@@ -347,7 +439,7 @@ static void adpcm_dec_smlad(u8 flags, const u8* in, s16* out, s32 nbytes) {
 static void aADPCMdecImpl(u8 flags, s16* state) {
     u8* in = BUF_U8(rspa.in);
     s16* out = BUF_S16(rspa.out);
-    s32 nbytes = ROUND_UP_32(rspa.nbytes);
+    s32 nbytes = DMEM_FIT(rspa.out, ROUND_UP_32(rspa.nbytes) + 32, 32) - 32;
     if (flags & A_INIT) {
         memset(out, 0, 16 * sizeof(s16));
     } else if (flags & A_LOOP) {
@@ -363,6 +455,9 @@ static void aADPCMdecImpl(u8 flags, s16* state) {
 #if defined(__3DS__) && defined(__ARM_ARCH_6K__)
     if (gPortAudioSimd) adpcm_dec_smlad(flags, in, out, nbytes);
     else
+#elif defined(__DSI__)
+    if (gPortAudioSimd) adpcm_dec_dsp(flags, in, out, nbytes);
+    else
 #endif
     adpcm_dec_scalar(flags, in, out, nbytes);
     out += (nbytes > 0 ? nbytes : 0) / (s32)sizeof(s16);
@@ -374,7 +469,7 @@ static void aResampleImpl(u8 flags, u16 pitch, s16* state) {
     s16* in_initial = BUF_S16(rspa.in);
     s16* in = in_initial;
     s16* out = BUF_S16(rspa.out);
-    s32 nbytes = ROUND_UP_16(rspa.nbytes);
+    s32 nbytes = DMEM_FIT(rspa.out, ROUND_UP_16(rspa.nbytes), 16);
     u32 pitch_accumulator;
     int i;
     const s16* tbl;
@@ -387,12 +482,32 @@ static void aResampleImpl(u8 flags, u16 pitch, s16* state) {
     }
     if (flags & 2) {
         memcpy(in - 8, tmp + 8, 8 * sizeof(s16));
-        in -= tmp[5] / (s32)sizeof(s16);
+        /* the state saved below keeps -15..0 here; a bogus one must not move the input out of DMEM */
+        if (tmp[5] >= -15 && tmp[5] <= 0) in -= tmp[5] / (s32)sizeof(s16);
     }
     in -= 4;
     pitch_accumulator = (u16)tmp[4];
     memcpy(in, tmp, 4 * sizeof(s16));
 
+#if defined(__DSI__)
+    /* SMLAxy per tap (each tap rounded on its own like the scalar loop), the row read as two words */
+    if (gPortAudioSimd) {
+        u32 step = (u32)pitch << 1;
+        do {
+            for (i = 0; i < 8; i++) {
+                const u32* t = (const u32*)resample_table[pitch_accumulator >> 10];
+                u32 t01 = t[0], t23 = t[1];
+                sample = (mla16(in[0], 0, t01, 0, 0x4000) >> 15) + (mla16(in[1], 0, t01, 1, 0x4000) >> 15) +
+                         (mla16(in[2], 0, t23, 0, 0x4000) >> 15) + (mla16(in[3], 0, t23, 1, 0x4000) >> 15);
+                *out++ = (s16)sat16(sample);
+                pitch_accumulator += step;
+                in += pitch_accumulator >> 16;
+                pitch_accumulator &= 0xffff;
+            }
+            nbytes -= 8 * sizeof(s16);
+        } while (nbytes > 0);
+    } else
+#endif
     do {
         for (i = 0; i < 8; i++) {
             tbl = resample_table[pitch_accumulator * 64 >> 16];
@@ -507,6 +622,80 @@ static void envmix_simd(PortEnvMix e) {
 }
 #endif
 
+#if defined(__DSI__)
+/* clamp16(lo half of d + c0) | clamp16(hi half of d + c1) << 16 for s16 values c0, c1: QADD saturates the halves
+ * moved to the top of a word (the hi lane keeps d's low half below it: no carry, since c1 << 16 ends in zeros) */
+static inline __attribute__((always_inline)) u32 addsat2(u32 d, s32 c0, s32 c1) {
+    s32 lo = __builtin_arm_qadd((s32)(d << 16), (s32)((u32)c0 << 16));
+    s32 hi = __builtin_arm_qadd((s32)d, (s32)((u32)c1 << 16));
+    return ((u32)hi & 0xffff0000u) | ((u32)lo >> 16);
+}
+#define SMULWT(a, b) __builtin_arm_smlawt((a), (b), 0)
+
+/* envmix_scalar two samples per word (every buffer 4-byte aligned): SMULWB/SMULWT give (sample * vol) >> 16 of each
+ * half, addsat2 the clamped sums. A side whose volume, ramp and sign flip are all 0 only adds zeros and is skipped
+ * (clamp16(x + 0) == x). The flags are constants in the common variants. */
+static inline __attribute__((always_inline)) void envmix_dsp_body(PortEnvMix* e, int dry0_on, int dry1_on, int wet_on,
+                                                                  int sw, int neg) {
+    const u32* in = (const u32*)e->in;
+    u32* d0 = (u32*)e->dry[0];
+    u32* d1 = (u32*)e->dry[1];
+    u32* w0 = (u32*)e->wet[0];
+    u32* w1 = (u32*)e->wet[1];
+    s32 n0 = e->negs[0], n1 = e->negs[1], n2 = e->negs[2], n3 = e->negs[3];
+    u32 v0 = e->vols[0], v1 = e->vols[1], vw = e->vol_wet;
+    int n = e->n;
+    do {
+        int i;
+        for (i = 0; i < 4; i++) {
+            u32 x = *in++;
+            s32 l0 = SMULWB(v0, x), l1 = SMULWT(v0, x);
+            s32 r0 = SMULWB(v1, x), r1 = SMULWT(v1, x);
+            if (neg) l0 ^= n0, l1 ^= n0, r0 ^= n1, r1 ^= n1;
+            if (dry0_on) *d0 = addsat2(*d0, l0, l1);
+            d0++;
+            if (wet_on) {
+                s32 a0 = SMULWB(vw, sw ? r0 : l0), a1 = SMULWB(vw, sw ? r1 : l1);
+                if (neg) a0 ^= n2, a1 ^= n2;
+                *w0 = addsat2(*w0, a0, a1);
+            }
+            w0++;
+            if (dry1_on) *d1 = addsat2(*d1, r0, r1);
+            d1++;
+            if (wet_on) {
+                s32 b0 = SMULWB(vw, sw ? l0 : r0), b1 = SMULWB(vw, sw ? l1 : r1);
+                if (neg) b0 ^= n3, b1 ^= n3;
+                *w1 = addsat2(*w1, b0, b1);
+            }
+            w1++;
+        }
+        v0 = (u16)(v0 + e->rates[0]);
+        v1 = (u16)(v1 + e->rates[1]);
+        vw = (u16)(vw + e->rate_wet);
+        n -= 8;
+    } while (n > 0);
+}
+
+static void __attribute__((noinline)) envmix_dsp_any(PortEnvMix* e, int dry0, int dry1, int wet) {
+    envmix_dsp_body(e, dry0, dry1, wet, e->swapped[0], 1);
+}
+
+static void envmix_dsp(PortEnvMix e) {
+    int dry0 = (e.vols[0] | e.rates[0] | e.negs[0]) != 0;
+    int dry1 = (e.vols[1] | e.rates[1] | e.negs[1]) != 0;
+    int wet = (e.vol_wet | e.rate_wet | e.negs[2] | e.negs[3]) != 0;
+    if ((e.negs[0] | e.negs[1] | e.negs[2] | e.negs[3]) != 0 || !dry0 || !dry1) {
+        if (dry0 || dry1 || wet) envmix_dsp_any(&e, dry0, dry1, wet);
+    } else if (!wet) {
+        envmix_dsp_body(&e, 1, 1, 0, 0, 0);
+    } else if (e.swapped[0]) {
+        envmix_dsp_body(&e, 1, 1, 1, 1, 0);
+    } else {
+        envmix_dsp_body(&e, 1, 1, 1, 0, 0);
+    }
+}
+#endif
+
 static void aEnvMixerImpl(u16 in_addr, u16 n_samples, int swap_reverb, int neg_3, int neg_2, int neg_left,
                           int neg_right, u32 wet_dry_addr) {
     PortEnvMix e;
@@ -532,6 +721,12 @@ static void aEnvMixerImpl(u16 in_addr, u16 n_samples, int swap_reverb, int neg_3
     if (gPortAudioSimd && (((uintptr_t)e.in | (uintptr_t)e.dry[0] | (uintptr_t)e.dry[1] | (uintptr_t)e.wet[0] | (uintptr_t)e.wet[1]) &
          3) == 0) {
         envmix_simd(e);
+        return;
+    }
+#elif defined(__DSI__)
+    if (gPortAudioSimd && (((uintptr_t)e.in | (uintptr_t)e.dry[0] | (uintptr_t)e.dry[1] | (uintptr_t)e.wet[0] |
+                            (uintptr_t)e.wet[1]) & 3) == 0) {
+        envmix_dsp(e);
         return;
     }
 #endif
@@ -589,13 +784,44 @@ static void mix_simd(s32 nbytes, s16 gain, s16* in_s, s16* out_s) {
 }
 #endif
 
+#if defined(__DSI__)
+/* mix_scalar with SMLABB: out * 0x7fff + in * gain + 0x4000 never overflows 32 bits for gain != -0x8000, and
+ * SAT16_SHR15 is clamp16(sum >> 15). Two samples per word (both buffers 4-byte aligned). */
+static void mix_dsp(s32 nbytes, s16 gain, s16* in_s, s16* out_s) {
+    const u32* in = (const u32*)in_s;
+    u32* out = (u32*)out_s;
+    u32 g = (u16)gain;
+    s32 words = nbytes > 0 ? nbytes / 4 : 0;
+    if (gain == -0x8000) {
+        for (; words > 0; words--) {
+            u32 o = *out, x = *in++;
+            s32 lo = sat16((s32)(s16)o - (s16)x);
+            s32 hi = sat16(((s32)o >> 16) - ((s32)x >> 16));
+            *out++ = (u16)lo | ((u32)hi << 16);
+        }
+        return;
+    }
+    for (; words > 0; words--) {
+        u32 o = *out, x = *in++;
+        s32 a0 = __builtin_arm_smlabb(x, g, __builtin_arm_smlabb(o, 0x7fff, 0x4000));
+        s32 a1 = __builtin_arm_smlatb(x, g, __builtin_arm_smlatb(o, 0x7fff, 0x4000));
+        *out++ = ((u32)SAT16_SHR15(a0) & 0xffff) | ((u32)SAT16_SHR15(a1) << 16);
+    }
+}
+#endif
+
 static void aMixImpl(u16 count, s16 gain, u16 in_addr, u16 out_addr) {
-    s32 nbytes = ROUND_UP_32(ROUND_DOWN_16(count << 4));
+    s32 nbytes = DMEM_FIT(out_addr, ROUND_UP_32(ROUND_DOWN_16(count << 4)), 32);
     s16* in = BUF_S16(in_addr);
     s16* out = BUF_S16(out_addr);
 #if defined(__3DS__) && defined(__ARM_ARCH_6K__)
     if (gPortAudioSimd && (((uintptr_t)in | (uintptr_t)out) & 3) == 0) {
         mix_simd(nbytes, gain, in, out);
+        return;
+    }
+#elif defined(__DSI__)
+    if (gPortAudioSimd && (((uintptr_t)in | (uintptr_t)out) & 3) == 0) {
+        mix_dsp(nbytes, gain, in, out);
         return;
     }
 #endif
@@ -605,7 +831,7 @@ static void aMixImpl(u16 count, s16 gain, u16 in_addr, u16 out_addr) {
 static void aS8DecImpl(u8 flags, s16* state) {
     u8* in = BUF_U8(rspa.in);
     s16* out = BUF_S16(rspa.out);
-    s32 nbytes = ROUND_UP_32(rspa.nbytes);
+    s32 nbytes = DMEM_FIT(rspa.out, ROUND_UP_32(rspa.nbytes) + 32, 32) - 32;
     int i;
     if (flags & A_INIT) {
         memset(out, 0, 16 * sizeof(s16));
@@ -632,7 +858,7 @@ static void aS8DecImpl(u8 flags, s16* state) {
 static void aAddMixerImpl(u16 count, u16 in_addr, u16 out_addr) {
     s16* in = BUF_S16(in_addr);
     s16* out = BUF_S16(out_addr);
-    s32 nbytes = ROUND_UP_64(ROUND_DOWN_16(count));
+    s32 nbytes = DMEM_FIT(out_addr, ROUND_UP_64(ROUND_DOWN_16(count)), 32);
     int i;
 
     do {
@@ -658,7 +884,7 @@ static void aDuplicateImpl(u16 count, u16 in_addr, u16 out_addr) {
 static void aResampleZohImpl(u16 pitch, u16 start_fract) {
     s16* in = BUF_S16(rspa.in);
     s16* out = BUF_S16(rspa.out);
-    s32 nbytes = ROUND_UP_8(rspa.nbytes);
+    s32 nbytes = DMEM_FIT(rspa.out, ROUND_UP_8(rspa.nbytes), 8);
     u32 pos = start_fract;
     u32 pitch_add = pitch << 2;
     int i;
@@ -675,7 +901,7 @@ static void aResampleZohImpl(u16 pitch, u16 start_fract) {
 static void aInterlImpl(u16 in_addr, u16 out_addr, u16 n_samples) {
     s16* in = BUF_S16(in_addr);
     s16* out = BUF_S16(out_addr);
-    int n = DMEM_LEN(ROUND_UP_8(n_samples) * 2) / 2; /* samples out; reads twice as many */
+    int n = DMEM_FIT(out_addr, DMEM_LEN(ROUND_UP_8(n_samples) * 2), 16) / 2; /* samples out; reads twice as many */
     int i;
 
     do {
@@ -687,6 +913,70 @@ static void aInterlImpl(u16 in_addr, u16 out_addr, u16 n_samples) {
     } while (n > 0);
 }
 
+#if defined(__DSI__)
+/* one output word: the even and odd sums interleaved, so each SMLA does not wait for the previous one's result */
+#define FIR_PAIR(dst, a, b, c, d, e)                                                                           \
+    {                                                                                                          \
+        s32 ev = 0x4000, od = 0x4000;                                                                          \
+        ev = mla16(a, 0, F3, 1, ev), od = mla16(a, 1, F3, 1, od);                                              \
+        ev = mla16(a, 1, F3, 0, ev), od = mla16(b, 0, F3, 0, od);                                              \
+        ev = mla16(b, 0, F2, 1, ev), od = mla16(b, 1, F2, 1, od);                                              \
+        ev = mla16(b, 1, F2, 0, ev), od = mla16(c, 0, F2, 0, od);                                              \
+        ev = mla16(c, 0, F1, 1, ev), od = mla16(c, 1, F1, 1, od);                                              \
+        ev = mla16(c, 1, F1, 0, ev), od = mla16(d, 0, F1, 0, od);                                              \
+        ev = mla16(d, 0, F0, 1, ev), od = mla16(d, 1, F0, 1, od);                                              \
+        ev = mla16(d, 1, F0, 0, ev), od = mla16(e, 0, F0, 0, od);                                              \
+        dst = FIR_PACK(ev, od);                                                                                \
+    }
+#define FIR_PACK(lo, hi) (((u32)SAT16_SHR15(lo) & 0xffff) | ((u32)SAT16_SHR15(hi) << 16))
+/* filter_dsp for a single tap f[3] = c (the identity filter of lowpass cutoff 0, 42% of the filter commands on the
+ * title screen): out[i] = clamp16((tmp[i + 4] * c + 0x4000) >> 15), a 4-sample delay */
+static void filter1_dsp(s16* buf, int count, s16* hist, s32 c) {
+    u32* p = (u32*)buf;
+    u32 X2 = (u16)hist[4] | ((u32)(u16)hist[5] << 16), X3 = (u16)hist[6] | ((u32)(u16)hist[7] << 16);
+    u32 X4, X5, X6, X7;
+    do {
+        X4 = p[0], X5 = p[1], X6 = p[2], X7 = p[3];
+        p[0] = FIR_PACK(mla16(X2, 0, c, 0, 0x4000), mla16(X2, 1, c, 0, 0x4000));
+        p[1] = FIR_PACK(mla16(X3, 0, c, 0, 0x4000), mla16(X3, 1, c, 0, 0x4000));
+        p[2] = FIR_PACK(mla16(X4, 0, c, 0, 0x4000), mla16(X4, 1, c, 0, 0x4000));
+        p[3] = FIR_PACK(mla16(X5, 0, c, 0, 0x4000), mla16(X5, 1, c, 0, 0x4000));
+        X2 = X6, X3 = X7;
+        p += 4;
+        count -= 8 * sizeof(s16);
+    } while (count > 0);
+    hist[0] = (s16)X4, hist[1] = (s16)(X4 >> 16), hist[2] = (s16)X5, hist[3] = (s16)(X5 >> 16);
+    hist[4] = (s16)X6, hist[5] = (s16)(X6 >> 16), hist[6] = (s16)X7, hist[7] = (s16)(X7 >> 16);
+}
+
+/* The 8-tap FIR of aFilterImpl on packed pairs: X[m] = (tmp[2m], tmp[2m + 1]), F[m] = (f[2m], f[2m + 1]);
+ * out[2h] = sum_m tmp[2h + 2m] * f[7 - 2m] + tmp[2h + 2m + 1] * f[6 - 2m], out[2h + 1] likewise shifted by one.
+ * The caller checks sum |f| <= 0xffff, so 0x4000 + the 8 products stay inside s32 and the s64 sum of the scalar
+ * loop is not needed. buf must be 4-byte aligned. Returns the last 8 input samples in hist (the new state). */
+static void filter_dsp(s16* buf, int count, s16* hist, const s16* f) {
+    u32* p = (u32*)buf;
+    u32 F0 = (u16)f[0] | ((u32)(u16)f[1] << 16), F1 = (u16)f[2] | ((u32)(u16)f[3] << 16);
+    u32 F2 = (u16)f[4] | ((u32)(u16)f[5] << 16), F3 = (u16)f[6] | ((u32)(u16)f[7] << 16);
+    u32 X0 = (u16)hist[0] | ((u32)(u16)hist[1] << 16), X1 = (u16)hist[2] | ((u32)(u16)hist[3] << 16);
+    u32 X2 = (u16)hist[4] | ((u32)(u16)hist[5] << 16), X3 = (u16)hist[6] | ((u32)(u16)hist[7] << 16);
+    do {
+        u32 X4 = p[0], X5, X6, X7;
+        FIR_PAIR(p[0], X0, X1, X2, X3, X4);
+        X5 = p[1];
+        FIR_PAIR(p[1], X1, X2, X3, X4, X5);
+        X6 = p[2];
+        FIR_PAIR(p[2], X2, X3, X4, X5, X6);
+        X7 = p[3];
+        FIR_PAIR(p[3], X3, X4, X5, X6, X7);
+        X0 = X4, X1 = X5, X2 = X6, X3 = X7;
+        p += 4;
+        count -= 8 * sizeof(s16);
+    } while (count > 0);
+    hist[0] = (s16)X0, hist[1] = (s16)(X0 >> 16), hist[2] = (s16)X1, hist[3] = (s16)(X1 >> 16);
+    hist[4] = (s16)X2, hist[5] = (s16)(X2 >> 16), hist[6] = (s16)X3, hist[7] = (s16)(X3 >> 16);
+}
+#endif
+
 static void aFilterImpl(u8 flags, u16 count_or_buf, u32 addr) {
     s16* state_or_filter = ext_state(addr);
     if (flags > A_INIT) {
@@ -694,7 +984,7 @@ static void aFilterImpl(u8 flags, u16 count_or_buf, u32 addr) {
         memcpy(rspa.filter, state_or_filter, sizeof(rspa.filter));
     } else {
         s16 tmp[16], tmp2[8];
-        int count = rspa.filter_count;
+        int count = DMEM_FIT(count_or_buf, rspa.filter_count, 16);
         s16* buf = BUF_S16(count_or_buf);
         int i, j;
 
@@ -710,6 +1000,25 @@ static void aFilterImpl(u8 flags, u16 count_or_buf, u32 addr) {
             rspa.filter[i] = (tmp2[i] + rspa.filter[i]) / 2;
         }
 
+#if defined(__DSI__)
+        if (gPortAudioSimd && ((uintptr_t)buf & 3) == 0) {
+            u32 l1 = 0;
+            for (i = 0; i < 8; i++) l1 += rspa.filter[i] < 0 ? -rspa.filter[i] : rspa.filter[i];
+            if ((rspa.filter[0] | rspa.filter[1] | rspa.filter[2] | rspa.filter[4] | rspa.filter[5] | rspa.filter[6] |
+                 rspa.filter[7]) == 0) {
+                filter1_dsp(buf, count, tmp, rspa.filter[3]);
+                memcpy(state_or_filter, tmp, 8 * sizeof(s16));
+                memcpy(state_or_filter + 8, rspa.filter, 8 * sizeof(s16));
+                return;
+            }
+            if (l1 <= 0xffff) {
+                filter_dsp(buf, count, tmp, rspa.filter);
+                memcpy(state_or_filter, tmp, 8 * sizeof(s16));
+                memcpy(state_or_filter + 8, rspa.filter, 8 * sizeof(s16));
+                return;
+            }
+        }
+#endif
 #if defined(__3DS__) && defined(__ARM_ARCH_6K__)
         /* PORT PERF (2026-09-30): the 8-tap FIR with ARMv6 SMLALD (two 16x16 products accumulated into 64
          * bits per instruction; same sums as the scalar loop). Reversed coefficients are packed in pairs
@@ -752,7 +1061,7 @@ static void aFilterImpl(u8 flags, u16 count_or_buf, u32 addr) {
 
 static void aHiLoGainImpl(u8 g, u16 count, u16 addr) {
     s16* samples = BUF_S16(addr);
-    s32 nbytes = DMEM_LEN(ROUND_UP_32(count));
+    s32 nbytes = DMEM_FIT(addr, 2 * DMEM_LEN(ROUND_UP_32(count)), 32) / 2; /* writes 2 * nbytes */
     int i;
 
     do {
@@ -765,7 +1074,7 @@ static void aHiLoGainImpl(u8 g, u16 count, u16 addr) {
 }
 
 static void aUnkCmd19Impl(u8 f, u16 count, u16 out_addr, u16 in_addr) {
-    s32 nbytes = DMEM_LEN(ROUND_UP_64(count));
+    s32 nbytes = DMEM_FIT(out_addr, DMEM_LEN(ROUND_UP_64(count)), 64);
     s16* in = BUF_S16(in_addr + f);
     s16* out = BUF_S16(out_addr);
     s16 tbl[32];
@@ -927,8 +1236,14 @@ void PortAudio_RunTask(OSTask* task) {
         /* perf_stages=1: time per microcode operation (3ds_main.c reports the most expensive) */
         extern int gPortPerfStagesOn;
         extern u64 gPortPerfAudOpTicks[32];
+#ifdef __DSI__
+        /* the bus-cycle timer (33.5 MHz; x8 = 3DS ticks): svcGetSystemTick is 32 kHz and costly here */
+        extern u32 (*rsp_prof_clock)(void);
+        u32 tOp = gPortPerfStagesOn ? rsp_prof_clock() : 0;
+#else
         extern u64 svcGetSystemTick(void);
         u64 tOp = gPortPerfStagesOn ? svcGetSystemTick() : 0;
+#endif
 #endif
         switch (w0 >> 24) {
             case A_SPNOOP:
@@ -1008,7 +1323,11 @@ void PortAudio_RunTask(OSTask* task) {
             }
         }
 #ifdef __3DS__
+#ifdef __DSI__
+        if (gPortPerfStagesOn) gPortPerfAudOpTicks[(w0 >> 24) & 31] += (u64)(u32)(rsp_prof_clock() - tOp) * 8u;
+#else
         if (gPortPerfStagesOn) gPortPerfAudOpTicks[(w0 >> 24) & 31] += svcGetSystemTick() - tOp;
+#endif
 #endif
     }
 }

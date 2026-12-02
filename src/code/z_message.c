@@ -423,6 +423,31 @@ void Message_DrawTextChar(PlayState* play, void* textureImage, Gfx** p) {
                            G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD,
                            G_TX_NOLOD);
 
+#ifdef __DSI__
+    // The DSi shows the frame at 0.8x: glyphs 25% taller (centered, same line spacing) keep their lowercase
+    // letters readable (an "s" needs 5 DS rows)
+    {
+        s32 ey = sCharTexSize >> 1; // 1/8 of the glyph height on each side, in 10.2 pixels
+        s32 dtdy = sCharTexScale * 4 / 5;
+
+        if (msgCtx->textBoxType != TEXTBOX_TYPE_NONE_NO_SHADOW) {
+            gDPSetPrimColor(gfx++, 0, 0, 0, 0, 0, msgCtx->textColorAlpha);
+            gSPTextureRectangle(gfx++, (x + R_TEXT_DROP_SHADOW_OFFSET) << 2,
+                                ((y + R_TEXT_DROP_SHADOW_OFFSET) << 2) - ey,
+                                (x + R_TEXT_DROP_SHADOW_OFFSET + sCharTexSize) << 2,
+                                ((y + R_TEXT_DROP_SHADOW_OFFSET + sCharTexSize) << 2) + ey, G_TX_RENDERTILE, 0, 0,
+                                sCharTexScale, dtdy);
+        }
+
+        gDPPipeSync(gfx++);
+        gDPSetPrimColor(gfx++, 0, 0, msgCtx->textColorR, msgCtx->textColorG, msgCtx->textColorB,
+                        msgCtx->textColorAlpha);
+        gSPTextureRectangle(gfx++, x << 2, (y << 2) - ey, (x + sCharTexSize) << 2, ((y + sCharTexSize) << 2) + ey,
+                            G_TX_RENDERTILE, 0, 0, sCharTexScale, dtdy);
+        *p = gfx;
+        return;
+    }
+#endif
     // Draw drop shadow
     if (msgCtx->textBoxType != TEXTBOX_TYPE_NONE_NO_SHADOW) {
         gDPSetPrimColor(gfx++, 0, 0, 0, 0, 0, msgCtx->textColorAlpha);

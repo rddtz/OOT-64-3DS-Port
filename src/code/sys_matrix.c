@@ -398,12 +398,114 @@ void Matrix_RotateZYX(s16 x, s16 y, s16 z, u8 mode) {
  * This means a (column) vector is first rotated around X, then around Y, then around Z, then translated, then gets
  * transformed according to whatever the matrix was previously.
  */
+#if defined(__DSI__)
+/* PORT PERF (DSi): no FPU, every float operation is a library call. The bottom row of an affine matrix is
+ * (0, 0, 0, w): products with its zeros are zeros and adding zeros to w gives w, so that row is done on the bits,
+ * with the signs of zero results as IEEE rounding to nearest gives them (x * y: sign x ^ sign y; x + y: -0 only
+ * for -0 + -0; x - y: -0 only for -0 - +0). Only when the row's zeros, w (nonzero) and the translation are
+ * finite: the same bits as the float code. */
+typedef union {
+    f32 f;
+    u32 u;
+} PortF32Bits;
+#define PORT_F32_U(x) (((PortF32Bits*)&(x))->u)
+#define PORT_ZERO_ROW(m)                                                                                  \
+    ((((PORT_F32_U((m)->wx) | PORT_F32_U((m)->wy) | PORT_F32_U((m)->wz)) << 1) == 0) &&               \
+     (PORT_F32_U((m)->ww) << 1) != 0 && (PORT_F32_U((m)->ww) & 0x7F800000u) != 0x7F800000u)
+#define PORT_FINITE(x) ((PORT_F32_U(x) & 0x7F800000u) != 0x7F800000u)
+#endif
+
 void Matrix_TranslateRotateZYX(Vec3f* translation, Vec3s* rotation) {
     MtxF* cmf = sCurrentMatrix;
     f32 sin = Math_SinS(rotation->z);
     f32 cos = Math_CosS(rotation->z);
     f32 temp1;
     f32 temp2;
+#if defined(__DSI__)
+    if (PORT_ZERO_ROW(cmf) && PORT_FINITE(translation->x) && PORT_FINITE(translation->y) &&
+        PORT_FINITE(translation->z)) {
+        u32 wx = PORT_F32_U(cmf->wx), wy = PORT_F32_U(cmf->wy), wz = PORT_F32_U(cmf->wz);
+        u32 s = PORT_F32_U(sin), c = PORT_F32_U(cos);
+
+        temp1 = cmf->xx;
+        temp2 = cmf->xy;
+        cmf->xw += temp1 * translation->x + temp2 * translation->y + cmf->xz * translation->z;
+        cmf->xx = temp1 * cos + temp2 * sin;
+        cmf->xy = temp2 * cos - temp1 * sin;
+
+        temp1 = cmf->yx;
+        temp2 = cmf->yy;
+        cmf->yw += temp1 * translation->x + temp2 * translation->y + cmf->yz * translation->z;
+        cmf->yx = temp1 * cos + temp2 * sin;
+        cmf->yy = temp2 * cos - temp1 * sin;
+
+        temp1 = cmf->zx;
+        temp2 = cmf->zy;
+        cmf->zw += temp1 * translation->x + temp2 * translation->y + cmf->zz * translation->z;
+        cmf->zx = temp1 * cos + temp2 * sin;
+        cmf->zy = temp2 * cos - temp1 * sin;
+
+        /* ww += zeros: unchanged */
+        {
+            u32 nx = (wx ^ c) & (wy ^ s), ny = (wy ^ c) & ~(wx ^ s);
+            wx = nx & 0x80000000u, wy = ny & 0x80000000u;
+        }
+
+        if (rotation->y != 0) {
+            sin = Math_SinS(rotation->y);
+            cos = Math_CosS(rotation->y);
+            s = PORT_F32_U(sin), c = PORT_F32_U(cos);
+
+            temp1 = cmf->xx;
+            temp2 = cmf->xz;
+            cmf->xx = temp1 * cos - temp2 * sin;
+            cmf->xz = temp1 * sin + temp2 * cos;
+
+            temp1 = cmf->yx;
+            temp2 = cmf->yz;
+            cmf->yx = temp1 * cos - temp2 * sin;
+            cmf->yz = temp1 * sin + temp2 * cos;
+
+            temp1 = cmf->zx;
+            temp2 = cmf->zz;
+            cmf->zx = temp1 * cos - temp2 * sin;
+            cmf->zz = temp1 * sin + temp2 * cos;
+
+            {
+                u32 nx = (wx ^ c) & ~(wz ^ s), nz = (wx ^ s) & (wz ^ c);
+                wx = nx & 0x80000000u, wz = nz & 0x80000000u;
+            }
+        }
+
+        if (rotation->x != 0) {
+            sin = Math_SinS(rotation->x);
+            cos = Math_CosS(rotation->x);
+            s = PORT_F32_U(sin), c = PORT_F32_U(cos);
+
+            temp1 = cmf->xy;
+            temp2 = cmf->xz;
+            cmf->xy = temp1 * cos + temp2 * sin;
+            cmf->xz = temp2 * cos - temp1 * sin;
+
+            temp1 = cmf->yy;
+            temp2 = cmf->yz;
+            cmf->yy = temp1 * cos + temp2 * sin;
+            cmf->yz = temp2 * cos - temp1 * sin;
+
+            temp1 = cmf->zy;
+            temp2 = cmf->zz;
+            cmf->zy = temp1 * cos + temp2 * sin;
+            cmf->zz = temp2 * cos - temp1 * sin;
+
+            {
+                u32 ny = (wy ^ c) & (wz ^ s), nz = (wz ^ c) & ~(wy ^ s);
+                wy = ny & 0x80000000u, wz = nz & 0x80000000u;
+            }
+        }
+        PORT_F32_U(cmf->wx) = wx, PORT_F32_U(cmf->wy) = wy, PORT_F32_U(cmf->wz) = wz;
+        return;
+    }
+#endif
 
     temp1 = cmf->xx;
     temp2 = cmf->xy;

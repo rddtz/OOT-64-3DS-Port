@@ -2951,8 +2951,14 @@ void Interface_DrawItemButtons(PlayState* play) {
             gDPLoadTextureBlock_4b(OVERLAY_DISP++, cUpLabelTextures[gSaveContext.language], G_IM_FMT_IA, 32, 8, 0,
                                    G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
                                    G_TX_NOLOD, G_TX_NOLOD);
+#ifdef __DSI__
+            // drawn 40x10, centered: one texel per DS pixel at 0.8x ("Navi" read "Nov:")
+            gSPTextureRectangle(OVERLAY_DISP++, (R_C_UP_ICON_X - 4) << 2, (R_C_UP_ICON_Y - 1) << 2,
+                                (R_C_UP_ICON_X + 36) << 2, (R_C_UP_ICON_Y + 9) << 2, G_TX_RENDERTILE, 0, 0, 819, 819);
+#else
             gSPTextureRectangle(OVERLAY_DISP++, R_C_UP_ICON_X << 2, R_C_UP_ICON_Y << 2, (R_C_UP_ICON_X + 32) << 2,
                                 (R_C_UP_ICON_Y + 8) << 2, G_TX_RENDERTILE, 0, 0, 1 << 10, 1 << 10);
+#endif
 #else
             gDPLoadTextureBlock_4b(OVERLAY_DISP++, cUpLabelTextures[gSaveContext.language], G_IM_FMT_IA, 48, 16, 0,
                                    G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK,
@@ -3057,6 +3063,17 @@ void Interface_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
             ammo -= 10;
         }
 
+#ifdef __DSI__
+        // The DSi shows the frame at 0.8x: digits drawn 10x10 land on 8x8 DS pixels, one texel each (at 8x8
+        // they lost a column: "30" read "]0"); the second digit 8 pixels on
+        if (i != 0) {
+            OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, ((u8*)gAmmoDigit0Tex + ((8 * 8) * i)), 8, 8,
+                                          R_ITEM_AMMO_X(button) - 1, R_ITEM_AMMO_Y(button) - 1, 10, 10, 819, 819);
+        }
+
+        OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, ((u8*)gAmmoDigit0Tex + ((8 * 8) * ammo)), 8, 8,
+                                      R_ITEM_AMMO_X(button) + 7, R_ITEM_AMMO_Y(button) - 1, 10, 10, 819, 819);
+#else
         if (i != 0) {
             OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, ((u8*)gAmmoDigit0Tex + ((8 * 8) * i)), 8, 8,
                                           R_ITEM_AMMO_X(button), R_ITEM_AMMO_Y(button), 8, 8, 1 << 10, 1 << 10);
@@ -3064,6 +3081,7 @@ void Interface_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
 
         OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, ((u8*)gAmmoDigit0Tex + ((8 * 8) * ammo)), 8, 8,
                                       R_ITEM_AMMO_X(button) + 6, R_ITEM_AMMO_Y(button), 8, 8, 1 << 10, 1 << 10);
+#endif
     }
 
     CLOSE_DISPS(play->state.gfxCtx, "../z_parameter.c", 3158);

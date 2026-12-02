@@ -1923,7 +1923,16 @@ s32 Player_OverrideLimbDrawPause(PlayState* play, s32 limbIndex, Gfx** dList, Ve
     u8* playerSwordAndShield = arg;
     //! @bug `playerSwordAndShield[0]` can be 0 (`PLAYER_SWORD_NONE`), which indexes `sPauseModelGroupBySword[-1]`.
     //! The result happens to be 0 (`PLAYER_MODELGROUP_0`) in vanilla, but weird values are likely to cause a crash.
+#ifdef AVOID_UB
+    // PORT: without a sword (a new file) the read below takes the byte before the table, 0 on N64 by luck but 0xFF on
+    // the DSi (the end of sBottleColors): gPlayerModelTypes[255] then gives a wild type and opening the pause crashed in
+    // the Link preview (Player_DrawPause). PLAYER_MODELGROUP_0 is what the N64 reads.
+    u8 modelGroup = (playerSwordAndShield[0] >= PLAYER_SWORD_KOKIRI)
+                        ? sPauseModelGroupBySword[playerSwordAndShield[0] - PLAYER_SWORD_KOKIRI]
+                        : PLAYER_MODELGROUP_0;
+#else
     u8 modelGroup = sPauseModelGroupBySword[playerSwordAndShield[0] - PLAYER_SWORD_KOKIRI];
+#endif
     s32 type;
     s32 dListOffset = 0;
     Gfx** dLists;

@@ -517,7 +517,8 @@ static void aResampleImpl(u8 flags, u16 pitch, s16* state) {
                 u32 t01 = t[0], t23 = t[1];
                 sample = (mla16(in[0], 0, t01, 0, 0x4000) >> 15) + (mla16(in[1], 0, t01, 1, 0x4000) >> 15) +
                          (mla16(in[2], 0, t23, 0, 0x4000) >> 15) + (mla16(in[3], 0, t23, 1, 0x4000) >> 15);
-                *out++ = (s16)sat16(sample);
+                /* |sample| <= 34121 (the largest row's sum of |taps| + 4), so sample << 15 fits and this is sat16 */
+                *out++ = (s16)SAT16_SHR15(sample << 15);
                 pitch_accumulator += step;
                 in += pitch_accumulator >> 16;
                 pitch_accumulator &= 0xffff;

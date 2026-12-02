@@ -58,12 +58,29 @@ static union {
     s16 as_s16[(DMEM_SLACK + DMEM_SIZE + DMEM_POST) / 2];
     u8 as_u8[DMEM_SLACK + DMEM_SIZE + DMEM_POST];
 } sDmem DMEM_SECTION;
+#if defined(__DSI__) && !defined(DSI_DMEM_DTCM)
+/* PORT PERF (DSi): DMEM in DTCM (about 3 ms per game frame faster) without taking DTCM from the main stack: it lies at
+ * the bottom of the stack's area, which only calls deeper than the audio task's reach, and nothing in DMEM outlives a
+ * task. Each task checks the stack pointer and uses sDmem (main RAM) instead if it runs that deep itself; the margin
+ * covers the task's own frames and interrupt handlers. */
+extern u8 __dtcm_bss_end[];
+#define DMEM_STACK_MARGIN 0x400
+u8* const gPortDmemDtcmEnd = __dtcm_bss_end + sizeof(sDmem); /* dsi_stack_free scans above it */
+static u8* sDmemBase = sDmem.as_u8;
+#define DMEM_U8 sDmemBase
+#else
+#if defined(__DSI__)
+extern u8 __dtcm_bss_end[];
+u8* const gPortDmemDtcmEnd = __dtcm_bss_end; /* sDmem is in DTCM .sbss (DSI_DMEM_DTCM): dsi_stack_free starts here */
+#endif
+#define DMEM_U8 sDmem.as_u8
+#endif
 /* n capped so that n bytes written at DMEM address a stay in the array, in steps of g bytes */
 #define DMEM_FIT(a, n, g)                                                                                     \
     ((s32)(n) < (s32)((DMEM_SIZE + DMEM_POST - ((a) & (DMEM_SIZE - 1))) & ~((g) - 1))                          \
          ? (s32)(n)                                                                                           \
          : (s32)((DMEM_SIZE + DMEM_POST - ((a) & (DMEM_SIZE - 1))) & ~((g) - 1)))
-#define BUF_U8(a) (sDmem.as_u8 + DMEM_SLACK + ((a) & (DMEM_SIZE - 1)))
+#define BUF_U8(a) (DMEM_U8 + DMEM_SLACK + ((a) & (DMEM_SIZE - 1)))
 #define BUF_S16(a) ((s16*)BUF_U8((a) & ~1))
 
 typedef s16 PortAdpcmState[16];
@@ -878,7 +895,7 @@ static void aDuplicateImpl(u16 count, u16 in_addr, u16 out_addr) {
     do {
         memcpy(out, tmp, 128);
         out += 128;
-    } while (count-- > 0 && out < sDmem.as_u8 + sizeof(sDmem) - 128);
+    } while (count-- > 0 && out < DMEM_U8 + sizeof(sDmem) - 128);
 }
 
 static void aResampleZohImpl(u16 pitch, u16 start_fract) {
@@ -1230,6 +1247,19 @@ void PortAudio_RunTask(OSTask* task) {
     }
 #endif
     if (n > 8192) n = 8192;
+#if defined(__DSI__) && !defined(DSI_DMEM_DTCM)
+    {
+        u8* sp;
+        __asm__("mov %0, sp" : "=r"(sp));
+        sDmemBase = sp >= __dtcm_bss_end && sp < gPortDmemDtcmEnd + DMEM_STACK_MARGIN ? sDmem.as_u8 : __dtcm_bss_end;
+#ifdef DSI_AUDIO_PROF
+        {
+            extern u32 gPortAudioSpMin;
+            if (gPortAudioSpMin == 0 || (u32)sp < gPortAudioSpMin) gPortAudioSpMin = (u32)sp;
+        }
+#endif
+    }
+#endif
     for (k = 0; k < n; k++) {
         u32 w0 = cmd[k].words.w0, w1 = cmd[k].words.w1;
 #ifdef __3DS__

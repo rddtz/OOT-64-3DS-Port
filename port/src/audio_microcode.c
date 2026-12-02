@@ -166,8 +166,9 @@ static inline __attribute__((always_inline)) s32 sat16(s32 v) {
     if ((v >> 15) != (v >> 31)) v = (v >> 31) ^ 0x7fff;
     return v;
 }
-/* (a * bottom half of b) >> 16 of the 48-bit product (envelope volume x sample) */
-#define SMULWB(a, b) __builtin_arm_smlawb((a), (b), 0)
+/* (a * bottom half of b) >> 16 of the 48-bit product (envelope volume x sample); SMULWB itself, as SMLAWB with 0
+ * would hold a register at 0 */
+#define SMULWB(a, b) ({ s32 r_; __asm__("smulwb %0, %1, %2" : "=r"(r_) : "r"(a), "r"(b)); r_; })
 #endif
 
 /* ---- RDRAM address validation --------------------------------------------------------- */
@@ -647,7 +648,7 @@ static inline __attribute__((always_inline)) u32 addsat2(u32 d, s32 c0, s32 c1) 
     s32 hi = __builtin_arm_qadd((s32)d, (s32)((u32)c1 << 16));
     return ((u32)hi & 0xffff0000u) | ((u32)lo >> 16);
 }
-#define SMULWT(a, b) __builtin_arm_smlawt((a), (b), 0)
+#define SMULWT(a, b) ({ s32 r_; __asm__("smulwt %0, %1, %2" : "=r"(r_) : "r"(a), "r"(b)); r_; })
 
 /* envmix_scalar two samples per word (every buffer 4-byte aligned): SMULWB/SMULWT give (sample * vol) >> 16 of each
  * half, addsat2 the clamped sums. A side whose volume, ramp and sign flip are all 0 only adds zeros and is skipped

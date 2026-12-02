@@ -372,16 +372,22 @@ static void adpcm_dec_dsp(u8 flags, const u8* in, s16* out, s32 nbytes) {
                     I[j] = ((u32)(((s32)b >> 28) << shift) & 0xffff) | ((u32)(((s32)(b << 4) >> 28) << shift) << 16);
                 }
             }
-#pragma GCC unroll 8
-            for (j = 0; j < 8; j++) {
-                s32 acc = mla16(T0[j >> 1], j & 1, P, 0, 0);
-                acc = mla16(T1[j >> 1], j & 1, P, 1, acc);
-                acc = mla16(I[j >> 1], j & 1, 0x800, 0, acc);
+            /* samples j and j + 1 together: their sums alternate, so no SMLA waits for the previous one's result (the
+             * terms of each sum are reordered, which wraps to the same s32) */
+#pragma GCC unroll 4
+            for (j = 0; j < 8; j += 2) {
+                s32 a = mla16(T0[j >> 1], 0, P, 0, 0), b = mla16(T0[j >> 1], 1, P, 0, 0);
+                a = mla16(T1[j >> 1], 0, P, 1, a), b = mla16(T1[j >> 1], 1, P, 1, b);
+                a = mla16(I[j >> 1], 0, 0x800, 0, a), b = mla16(I[j >> 1], 1, 0x800, 0, b);
 #pragma GCC unroll 8
                 for (k = 0; k < j; k++) {
-                    acc = mla16(T1[(j - k - 1) >> 1], (j - k - 1) & 1, I[k >> 1], k & 1, acc);
+                    a = mla16(T1[(j - k - 1) >> 1], (j - k - 1) & 1, I[k >> 1], k & 1, a);
+                    b = mla16(T1[(j - k) >> 1], (j - k) & 1, I[k >> 1], k & 1, b);
                 }
-                *out++ = (s16)sat16(acc >> 11);
+                b = mla16(T1[0], 0, I[j >> 1], 0, b); /* k = j of sample j + 1 */
+                out[0] = (s16)sat16(a >> 11);
+                out[1] = (s16)sat16(b >> 11);
+                out += 2;
             }
         }
         nbytes -= 16 * sizeof(s16);

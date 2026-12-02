@@ -76,11 +76,13 @@ void TitleSetup_SetupTitleScreen(TitleSetupState* this) {
         for (i = 0; i < ARRAY_COUNT(sDebugInfo.playerData.playerName); i++) {
             gSaveContext.save.info.playerData.playerName[i] = sDebugInfo.playerData.playerName[i];
         }
+#ifndef PORT_START_NO_SWORD // test hook: keep the new file's empty hands (the pause's Link preview without a sword)
         gSaveContext.save.info.inventory.equipment |= OWNED_EQUIP_FLAG(EQUIP_TYPE_SWORD, EQUIP_INV_SWORD_KOKIRI) |
                                                       OWNED_EQUIP_FLAG(EQUIP_TYPE_SHIELD, EQUIP_INV_SHIELD_DEKU);
         gSaveContext.save.info.equips.buttonItems[0] = ITEM_SWORD_KOKIRI;
         Inventory_ChangeEquipment(EQUIP_TYPE_SWORD, EQUIP_VALUE_SWORD_KOKIRI);
         Inventory_ChangeEquipment(EQUIP_TYPE_SHIELD, EQUIP_VALUE_SHIELD_DEKU);
+#endif
     }
 #endif
 #ifdef PORT_MAKE_FULL_SAVE

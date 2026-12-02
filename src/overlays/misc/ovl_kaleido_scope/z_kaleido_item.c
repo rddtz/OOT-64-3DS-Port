@@ -450,6 +450,10 @@ void KaleidoScope_DrawItemSelect(PlayState* play) {
         }
     } else if ((pauseCtx->mainState == PAUSE_MAIN_STATE_3) && (pauseCtx->pageIndex == PAUSE_ITEM)) {
         //! @bug cursorSlot is uninitialized
+#ifdef AVOID_UB
+        // PORT: the slot being equipped (an arbitrary stack value read vertices far past itemVtx)
+        cursorSlot = pauseCtx->cursorSlot[PAUSE_ITEM];
+#endif
         KaleidoScope_SetCursorPos(pauseCtx, cursorSlot * 4, pauseCtx->itemVtx);
         pauseCtx->cursorColorSet = 4;
     }

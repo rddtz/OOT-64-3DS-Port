@@ -1267,7 +1267,12 @@ void PortAudio_RunTask(OSTask* task) {
     {
         u8* sp;
         __asm__("mov %0, sp" : "=r"(sp));
+#ifdef DSI_DMEM_RAM /* test switch: DMEM always in main RAM (sDmem), DTCM left to the stack */
+        sDmemBase = sDmem.as_u8;
+        (void)sp;
+#else
         sDmemBase = sp >= __dtcm_bss_end && sp < gPortDmemDtcmEnd + DMEM_STACK_MARGIN ? sDmem.as_u8 : __dtcm_bss_end;
+#endif
 #ifdef DSI_AUDIO_PROF
         {
             extern u32 gPortAudioSpMin;

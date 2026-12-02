@@ -171,6 +171,14 @@ static inline __attribute__((always_inline)) s32 sat16(s32 v) {
 #define SMULWB(a, b) ({ s32 r_; __asm__("smulwb %0, %1, %2" : "=r"(r_) : "r"(a), "r"(b)); r_; })
 #endif
 
+#ifdef __DSI__
+/* PORT PERF (DSi): the per-sample kernels run from ITCM (no wait states): from main RAM they missed the 8 KiB
+ * instruction cache on every command, the game and renderer code evicting them between audio tasks (audio
+ * 14.1 -> 10.8 ms per game frame, Kokiri bench 3253 -> 3148 vbl) */
+#define AITCM __attribute__((section(".itcm.audio"), noinline))
+#else
+#define AITCM
+#endif
 /* ---- RDRAM address validation --------------------------------------------------------- */
 
 /* libctru's svcQueryMemory, declared here because <3ds.h> clashes with ultra64.h's types */
@@ -343,7 +351,7 @@ static void adpcm_dec_scalar(u8 flags, const u8* in, s16* out, s32 nbytes) {
 /* The sums of adpcm_dec_scalar with SMLAxy on packed pairs: codebook rows (t0[j], t1[j]), inputs ins[k] and the
  * two previous samples are 16-bit halves of words, the << 11 term is ins[j] * 0x800. The 32-bit accumulation
  * wraps exactly like the scalar s32 one. */
-static void adpcm_dec_dsp(u8 flags, const u8* in, s16* out, s32 nbytes) {
+AITCM static void adpcm_dec_dsp(u8 flags, const u8* in, s16* out, s32 nbytes) {
     while (nbytes > 0) {
         u32 shift = *in >> 4;
         const u16* tb = (const u16*)rspa.adpcm_table[*in++ & 7];
@@ -488,7 +496,7 @@ static void aADPCMdecImpl(u8 flags, s16* state) {
     memcpy(state, out - 16, 16 * sizeof(s16));
 }
 
-static void aResampleImpl(u8 flags, u16 pitch, s16* state) {
+AITCM static void aResampleImpl(u8 flags, u16 pitch, s16* state) {
     s16 tmp[16];
     s16* in_initial = BUF_S16(rspa.in);
     s16* in = in_initial;
@@ -701,11 +709,11 @@ static inline __attribute__((always_inline)) void envmix_dsp_body(PortEnvMix* e,
     } while (n > 0);
 }
 
-static void __attribute__((noinline)) envmix_dsp_any(PortEnvMix* e, int dry0, int dry1, int wet) {
+AITCM static void __attribute__((noinline)) envmix_dsp_any(PortEnvMix* e, int dry0, int dry1, int wet) {
     envmix_dsp_body(e, dry0, dry1, wet, e->swapped[0], 1);
 }
 
-static void envmix_dsp(PortEnvMix e) {
+AITCM static void envmix_dsp(PortEnvMix e) {
     int dry0 = (e.vols[0] | e.rates[0] | e.negs[0]) != 0;
     int dry1 = (e.vols[1] | e.rates[1] | e.negs[1]) != 0;
     int wet = (e.vol_wet | e.rate_wet | e.negs[2] | e.negs[3]) != 0;
@@ -812,7 +820,7 @@ static void mix_simd(s32 nbytes, s16 gain, s16* in_s, s16* out_s) {
 #if defined(__DSI__)
 /* mix_scalar with SMLABB: out * 0x7fff + in * gain + 0x4000 never overflows 32 bits for gain != -0x8000, and
  * SAT16_SHR15 is clamp16(sum >> 15). Two samples per word (both buffers 4-byte aligned). */
-static void mix_dsp(s32 nbytes, s16 gain, s16* in_s, s16* out_s) {
+AITCM static void mix_dsp(s32 nbytes, s16 gain, s16* in_s, s16* out_s) {
     const u32* in = (const u32*)in_s;
     u32* out = (u32*)out_s;
     u32 g = (u16)gain;
@@ -853,7 +861,7 @@ static void aMixImpl(u16 count, s16 gain, u16 in_addr, u16 out_addr) {
     mix_scalar(nbytes, gain, in, out);
 }
 
-static void aS8DecImpl(u8 flags, s16* state) {
+AITCM static void aS8DecImpl(u8 flags, s16* state) {
     u8* in = BUF_U8(rspa.in);
     s16* out = BUF_S16(rspa.out);
     s32 nbytes = DMEM_FIT(rspa.out, ROUND_UP_32(rspa.nbytes) + 32, 32) - 32;

@@ -503,6 +503,252 @@ static void aADPCMdecImpl(u8 flags, s16* state) {
     memcpy(state, out - 16, 16 * sizeof(s16));
 }
 
+#if defined(__DSI__)
+/* The resampler's inner loop in hand-scheduled ARM (ITCM): the sums of the C loop below, each tap rounded on its own,
+ * with the loads issued well ahead of their use (the ARM946E-S stalls on a halfword load or a multiply used by the
+ * next instruction). The position is kept as fraction << 16 so the integer step comes from the carry. */
+typedef struct {
+    s16* out;
+    s16* in;
+    u32 frac;     /* position fraction << 16 */
+    u32 stepFrac; /* step fraction << 16 */
+    u32 stepInt;  /* integer part of the step: 0 or 1 */
+    s32 n;        /* samples, a multiple of 4 */
+    const void* tbl;
+} PortResampleArgs;
+AITCM static void __attribute__((naked)) resample_arm(PortResampleArgs* a) {
+    __asm__ volatile(
+"    push  {r0, r4-r11, lr}\n"
+"    ldr   r1, [r0, #0]\n"
+"    ldr   r2, [r0, #4]\n"
+"    ldr   r3, [r0, #8]\n"
+"    ldr   r4, [r0, #12]\n"
+"    ldr   r5, [r0, #16]\n"
+"    ldr   lr, [r0, #20]\n"
+"    ldr   r6, [r0, #24]\n"
+"    mov   r7, #0x4000\n"
+"    mov   r8, r3, lsr #26\n"
+"    add   r8, r6, r8, lsl #3\n"
+"    cmp   r5, #0\n"
+"    bne   2f\n"
+"1:\n"
+"    ldr   r9, [r8]\n"
+"    ldrsh r0, [r2]\n"
+"    ldr   r10, [r8, #4]\n"
+"    ldrsh r11, [r2, #2]\n"
+"    ldrsh r12, [r2, #4]\n"
+"    ldrsh r5, [r2, #6]\n"
+"    adds  r3, r3, r4\n"
+"    smlabb r0, r0, r9, r7\n"
+"    smlabt r11, r11, r9, r7\n"
+"    addcs r2, r2, #2\n"
+"    smlabb r12, r12, r10, r7\n"
+"    mov   r8, r3, lsr #26\n"
+"    smlabt r5, r5, r10, r7\n"
+"    add   r8, r6, r8, lsl #3\n"
+"    mov   r0, r0, asr #15\n"
+"    add   r0, r0, r11, asr #15\n"
+"    add   r0, r0, r12, asr #15\n"
+"    add   r0, r0, r5, asr #15\n"
+"    mov   r0, r0, lsl #15\n"
+"    qadd  r0, r0, r0\n"
+"    mov   r0, r0, asr #16\n"
+"    strh  r0, [r1], #2\n"
+"    ldr   r9, [r8]\n"
+"    ldrsh r0, [r2]\n"
+"    ldr   r10, [r8, #4]\n"
+"    ldrsh r11, [r2, #2]\n"
+"    ldrsh r12, [r2, #4]\n"
+"    ldrsh r5, [r2, #6]\n"
+"    adds  r3, r3, r4\n"
+"    smlabb r0, r0, r9, r7\n"
+"    smlabt r11, r11, r9, r7\n"
+"    addcs r2, r2, #2\n"
+"    smlabb r12, r12, r10, r7\n"
+"    mov   r8, r3, lsr #26\n"
+"    smlabt r5, r5, r10, r7\n"
+"    add   r8, r6, r8, lsl #3\n"
+"    mov   r0, r0, asr #15\n"
+"    add   r0, r0, r11, asr #15\n"
+"    add   r0, r0, r12, asr #15\n"
+"    add   r0, r0, r5, asr #15\n"
+"    mov   r0, r0, lsl #15\n"
+"    qadd  r0, r0, r0\n"
+"    mov   r0, r0, asr #16\n"
+"    strh  r0, [r1], #2\n"
+"    ldr   r9, [r8]\n"
+"    ldrsh r0, [r2]\n"
+"    ldr   r10, [r8, #4]\n"
+"    ldrsh r11, [r2, #2]\n"
+"    ldrsh r12, [r2, #4]\n"
+"    ldrsh r5, [r2, #6]\n"
+"    adds  r3, r3, r4\n"
+"    smlabb r0, r0, r9, r7\n"
+"    smlabt r11, r11, r9, r7\n"
+"    addcs r2, r2, #2\n"
+"    smlabb r12, r12, r10, r7\n"
+"    mov   r8, r3, lsr #26\n"
+"    smlabt r5, r5, r10, r7\n"
+"    add   r8, r6, r8, lsl #3\n"
+"    mov   r0, r0, asr #15\n"
+"    add   r0, r0, r11, asr #15\n"
+"    add   r0, r0, r12, asr #15\n"
+"    add   r0, r0, r5, asr #15\n"
+"    mov   r0, r0, lsl #15\n"
+"    qadd  r0, r0, r0\n"
+"    mov   r0, r0, asr #16\n"
+"    strh  r0, [r1], #2\n"
+"    ldr   r9, [r8]\n"
+"    ldrsh r0, [r2]\n"
+"    ldr   r10, [r8, #4]\n"
+"    ldrsh r11, [r2, #2]\n"
+"    ldrsh r12, [r2, #4]\n"
+"    ldrsh r5, [r2, #6]\n"
+"    adds  r3, r3, r4\n"
+"    smlabb r0, r0, r9, r7\n"
+"    smlabt r11, r11, r9, r7\n"
+"    addcs r2, r2, #2\n"
+"    smlabb r12, r12, r10, r7\n"
+"    mov   r8, r3, lsr #26\n"
+"    smlabt r5, r5, r10, r7\n"
+"    add   r8, r6, r8, lsl #3\n"
+"    mov   r0, r0, asr #15\n"
+"    add   r0, r0, r11, asr #15\n"
+"    add   r0, r0, r12, asr #15\n"
+"    add   r0, r0, r5, asr #15\n"
+"    mov   r0, r0, lsl #15\n"
+"    qadd  r0, r0, r0\n"
+"    mov   r0, r0, asr #16\n"
+"    strh  r0, [r1], #2\n"
+"    subs  lr, lr, #4\n"
+"    bgt   1b\n"
+"    b     3f\n"
+"2:\n"
+"    ldr   r9, [r8]\n"
+"    ldrsh r0, [r2]\n"
+"    ldr   r10, [r8, #4]\n"
+"    ldrsh r11, [r2, #2]\n"
+"    ldrsh r12, [r2, #4]\n"
+"    ldrsh r5, [r2, #6]\n"
+"    adds  r3, r3, r4\n"
+"    smlabb r0, r0, r9, r7\n"
+"    add   r2, r2, #2\n"
+"    smlabt r11, r11, r9, r7\n"
+"    addcs r2, r2, #2\n"
+"    smlabb r12, r12, r10, r7\n"
+"    mov   r8, r3, lsr #26\n"
+"    smlabt r5, r5, r10, r7\n"
+"    add   r8, r6, r8, lsl #3\n"
+"    mov   r0, r0, asr #15\n"
+"    add   r0, r0, r11, asr #15\n"
+"    add   r0, r0, r12, asr #15\n"
+"    add   r0, r0, r5, asr #15\n"
+"    mov   r0, r0, lsl #15\n"
+"    qadd  r0, r0, r0\n"
+"    mov   r0, r0, asr #16\n"
+"    strh  r0, [r1], #2\n"
+"    ldr   r9, [r8]\n"
+"    ldrsh r0, [r2]\n"
+"    ldr   r10, [r8, #4]\n"
+"    ldrsh r11, [r2, #2]\n"
+"    ldrsh r12, [r2, #4]\n"
+"    ldrsh r5, [r2, #6]\n"
+"    adds  r3, r3, r4\n"
+"    smlabb r0, r0, r9, r7\n"
+"    add   r2, r2, #2\n"
+"    smlabt r11, r11, r9, r7\n"
+"    addcs r2, r2, #2\n"
+"    smlabb r12, r12, r10, r7\n"
+"    mov   r8, r3, lsr #26\n"
+"    smlabt r5, r5, r10, r7\n"
+"    add   r8, r6, r8, lsl #3\n"
+"    mov   r0, r0, asr #15\n"
+"    add   r0, r0, r11, asr #15\n"
+"    add   r0, r0, r12, asr #15\n"
+"    add   r0, r0, r5, asr #15\n"
+"    mov   r0, r0, lsl #15\n"
+"    qadd  r0, r0, r0\n"
+"    mov   r0, r0, asr #16\n"
+"    strh  r0, [r1], #2\n"
+"    ldr   r9, [r8]\n"
+"    ldrsh r0, [r2]\n"
+"    ldr   r10, [r8, #4]\n"
+"    ldrsh r11, [r2, #2]\n"
+"    ldrsh r12, [r2, #4]\n"
+"    ldrsh r5, [r2, #6]\n"
+"    adds  r3, r3, r4\n"
+"    smlabb r0, r0, r9, r7\n"
+"    add   r2, r2, #2\n"
+"    smlabt r11, r11, r9, r7\n"
+"    addcs r2, r2, #2\n"
+"    smlabb r12, r12, r10, r7\n"
+"    mov   r8, r3, lsr #26\n"
+"    smlabt r5, r5, r10, r7\n"
+"    add   r8, r6, r8, lsl #3\n"
+"    mov   r0, r0, asr #15\n"
+"    add   r0, r0, r11, asr #15\n"
+"    add   r0, r0, r12, asr #15\n"
+"    add   r0, r0, r5, asr #15\n"
+"    mov   r0, r0, lsl #15\n"
+"    qadd  r0, r0, r0\n"
+"    mov   r0, r0, asr #16\n"
+"    strh  r0, [r1], #2\n"
+"    ldr   r9, [r8]\n"
+"    ldrsh r0, [r2]\n"
+"    ldr   r10, [r8, #4]\n"
+"    ldrsh r11, [r2, #2]\n"
+"    ldrsh r12, [r2, #4]\n"
+"    ldrsh r5, [r2, #6]\n"
+"    adds  r3, r3, r4\n"
+"    smlabb r0, r0, r9, r7\n"
+"    add   r2, r2, #2\n"
+"    smlabt r11, r11, r9, r7\n"
+"    addcs r2, r2, #2\n"
+"    smlabb r12, r12, r10, r7\n"
+"    mov   r8, r3, lsr #26\n"
+"    smlabt r5, r5, r10, r7\n"
+"    add   r8, r6, r8, lsl #3\n"
+"    mov   r0, r0, asr #15\n"
+"    add   r0, r0, r11, asr #15\n"
+"    add   r0, r0, r12, asr #15\n"
+"    add   r0, r0, r5, asr #15\n"
+"    mov   r0, r0, lsl #15\n"
+"    qadd  r0, r0, r0\n"
+"    mov   r0, r0, asr #16\n"
+"    strh  r0, [r1], #2\n"
+"    subs  lr, lr, #4\n"
+"    bgt   2b\n"
+"3:\n"
+"    pop   {r0}\n"
+"    str   r2, [r0, #4]\n"
+"    str   r3, [r0, #8]\n"
+"    pop   {r4-r11, pc}\n"
+);
+}
+#endif
+
+static s16* __attribute__((noinline)) resample_scalar(s16* in, s16* out, u16 pitch, u32* acc, s32 nbytes) {
+    u32 pitch_accumulator = *acc;
+    const s16* tbl;
+    s32 sample;
+    int i;
+    do {
+        for (i = 0; i < 8; i++) {
+            tbl = resample_table[pitch_accumulator * 64 >> 16];
+            sample = ((in[0] * tbl[0] + 0x4000) >> 15) + ((in[1] * tbl[1] + 0x4000) >> 15) +
+                     ((in[2] * tbl[2] + 0x4000) >> 15) + ((in[3] * tbl[3] + 0x4000) >> 15);
+            *out++ = clamp16(sample);
+
+            pitch_accumulator += (pitch << 1);
+            in += pitch_accumulator >> 16;
+            pitch_accumulator %= 0x10000;
+        }
+        nbytes -= 8 * sizeof(s16);
+    } while (nbytes > 0);
+    *acc = pitch_accumulator;
+    return in;
+}
+
 AITCM static void aResampleImpl(u8 flags, u16 pitch, s16* state) {
     s16 tmp[16];
     s16* in_initial = BUF_S16(rspa.in);
@@ -511,8 +757,6 @@ AITCM static void aResampleImpl(u8 flags, u16 pitch, s16* state) {
     s32 nbytes = DMEM_FIT(rspa.out, ROUND_UP_16(rspa.nbytes), 16);
     u32 pitch_accumulator;
     int i;
-    const s16* tbl;
-    s32 sample;
 
     if (flags & A_INIT) {
         memset(tmp, 0, 5 * sizeof(s16));
@@ -529,38 +773,22 @@ AITCM static void aResampleImpl(u8 flags, u16 pitch, s16* state) {
     memcpy(in, tmp, 4 * sizeof(s16));
 
 #if defined(__DSI__)
-    /* SMLAxy per tap (each tap rounded on its own like the scalar loop), the row read as two words */
     if (gPortAudioSimd) {
+        PortResampleArgs a;
         u32 step = (u32)pitch << 1;
-        do {
-            for (i = 0; i < 8; i++) {
-                const u32* t = (const u32*)resample_table[pitch_accumulator >> 10];
-                u32 t01 = t[0], t23 = t[1];
-                sample = (mla16(in[0], 0, t01, 0, 0x4000) >> 15) + (mla16(in[1], 0, t01, 1, 0x4000) >> 15) +
-                         (mla16(in[2], 0, t23, 0, 0x4000) >> 15) + (mla16(in[3], 0, t23, 1, 0x4000) >> 15);
-                /* |sample| <= 34121 (the largest row's sum of |taps| + 4), so sample << 15 fits and this is sat16 */
-                *out++ = (s16)SAT16_SHR15(sample << 15);
-                pitch_accumulator += step;
-                in += pitch_accumulator >> 16;
-                pitch_accumulator &= 0xffff;
-            }
-            nbytes -= 8 * sizeof(s16);
-        } while (nbytes > 0);
+        a.out = out;
+        a.in = in;
+        a.frac = pitch_accumulator << 16;
+        a.stepFrac = step << 16;
+        a.stepInt = step >> 16;
+        a.n = nbytes > 0 ? (nbytes + 15) / 16 * 8 : 8; /* the C loop's do-while: 8 samples per 16 bytes, at least 8 */
+        a.tbl = resample_table;
+        resample_arm(&a);
+        in = a.in;
+        pitch_accumulator = a.frac >> 16;
     } else
 #endif
-    do {
-        for (i = 0; i < 8; i++) {
-            tbl = resample_table[pitch_accumulator * 64 >> 16];
-            sample = ((in[0] * tbl[0] + 0x4000) >> 15) + ((in[1] * tbl[1] + 0x4000) >> 15) +
-                     ((in[2] * tbl[2] + 0x4000) >> 15) + ((in[3] * tbl[3] + 0x4000) >> 15);
-            *out++ = clamp16(sample);
-
-            pitch_accumulator += (pitch << 1);
-            in += pitch_accumulator >> 16;
-            pitch_accumulator %= 0x10000;
-        }
-        nbytes -= 8 * sizeof(s16);
-    } while (nbytes > 0);
+    in = resample_scalar(in, out, pitch, &pitch_accumulator, nbytes);
 
     state[4] = (s16)pitch_accumulator;
     memcpy(state, in, 4 * sizeof(s16));

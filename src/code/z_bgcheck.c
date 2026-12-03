@@ -9,6 +9,15 @@
 #include "terminal.h"
 #include "translation.h"
 #include "z_lib.h"
+#ifdef __DSI__
+#include "port_softfloat.h"
+/* DSi: `key < vertex.y` for the three vertices of `poly`, on integers: with key = Port_FLtKeyS16(x) it has the truth
+ * value of the soft-float `x < vertex.y` compares it replaces (one integer key per position instead of an int -> float
+ * conversion and a float compare per vertex) */
+#define BGCHECK_KEY_BELOW_POLY(key, vtxList, poly)                                                                      \
+    ((key) < (vtxList)[COLPOLY_VTX_INDEX((poly)->flags_vIA)].y &&                                                      \
+     (key) < (vtxList)[COLPOLY_VTX_INDEX((poly)->flags_vIB)].y && (key) < (vtxList)[(poly)->vIC].y)
+#endif
 #include "bgcheck.h"
 #include "play_state.h"
 #include "player.h"
@@ -644,6 +653,10 @@ f32 BgCheck_RaycastDownStaticList(CollisionContext* colCtx, u16 xpFlags, SSList*
     }
 
     curNode = &colCtx->polyNodes.tbl[ssList->head];
+#ifdef __DSI__
+    {
+        s32 yKey = Port_FLtKeyS16(*(u32*)&pos->y);
+#endif
 
     while (true) {
         polyId = curNode->polyId;
@@ -657,9 +670,13 @@ f32 BgCheck_RaycastDownStaticList(CollisionContext* colCtx, u16 xpFlags, SSList*
             continue;
         }
 
+#ifdef __DSI__
+        if (BGCHECK_KEY_BELOW_POLY(yKey, colCtx->colHeader->vtxList, &colCtx->colHeader->polyList[polyId])) {
+#else
         if (pos->y < colCtx->colHeader->vtxList[COLPOLY_VTX_INDEX(colCtx->colHeader->polyList[polyId].flags_vIA)].y &&
             pos->y < colCtx->colHeader->vtxList[COLPOLY_VTX_INDEX(colCtx->colHeader->polyList[polyId].flags_vIB)].y &&
             pos->y < colCtx->colHeader->vtxList[colCtx->colHeader->polyList[polyId].vIC].y) {
+#endif
             break;
         }
 
@@ -677,6 +694,9 @@ f32 BgCheck_RaycastDownStaticList(CollisionContext* colCtx, u16 xpFlags, SSList*
         }
         curNode = &colCtx->polyNodes.tbl[curNode->next];
     }
+#ifdef __DSI__
+    }
+#endif
     return result;
 }
 
@@ -777,12 +797,18 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
     f32 zMax;
     f32 xMin;
     f32 xMax;
+#ifdef __DSI__
+    s32 yKey;
+#endif
 
     result = false;
     if (lookup->wall.head == SS_NULL) {
         return result;
     }
     resultPos = *pos;
+#ifdef __DSI__
+    yKey = Port_FLtKeyS16(*(u32*)&pos->y);
+#endif
 
     polyList = colCtx->colHeader->polyList;
     vtxList = colCtx->colHeader->vtxList;
@@ -791,8 +817,12 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
     while (true) {
         polyId = curNode->polyId;
         curPoly = &polyList[polyId];
+#ifdef __DSI__
+        if (BGCHECK_KEY_BELOW_POLY(yKey, vtxList, curPoly)) {
+#else
         if (pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIA)].y &&
             pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIB)].y && pos->y < vtxList[curPoly->vIC].y) {
+#endif
             break;
         }
 
@@ -873,8 +903,12 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
     while (true) {
         polyId = curNode->polyId;
         curPoly = &polyList[polyId];
+#ifdef __DSI__
+        if (BGCHECK_KEY_BELOW_POLY(yKey, vtxList, curPoly)) {
+#else
         if (pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIA)].y &&
             pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIB)].y && pos->y < vtxList[curPoly->vIC].y) {
+#endif
             break;
         }
 
@@ -1142,11 +1176,22 @@ s32 BgCheck_SphVsFirstStaticPolyList(SSNode* node, u16 xpFlags, CollisionContext
             }
         }
 
+#ifdef __DSI__
+        {
+            f32 top = center->y + radius;
+            s32 topKey = Port_FLtKeyS16(*(u32*)&top);
+
+            if (BGCHECK_KEY_BELOW_POLY(topKey, vtxList, curPoly)) {
+                break;
+            }
+        }
+#else
         if (center->y + radius < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIA)].y &&
             center->y + radius < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIB)].y &&
             center->y + radius < vtxList[curPoly->vIC].y) {
             break;
         }
+#endif
 
         if (CollisionPoly_SphVsPoly(curPoly, vtxList, center, radius)) {
             *outPoly = curPoly;

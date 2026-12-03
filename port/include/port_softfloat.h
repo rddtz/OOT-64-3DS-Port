@@ -23,4 +23,29 @@ static inline s32 Port_FToFix32(u32 b) {
     return (b & 0x80000000u) ? -(s32)r : (s32)r;
 }
 
+/* For a float x (bits b), a key k with (x < s) == (k < s) for every s16 s, as the soft-float compare of x with
+ * (f32)s gives it: floor(x) for |x| < 65536, else -40000 or 40000; NaN gives 40000 (every compare false).
+ * Checked on the host over all 2^32 inputs against floorf, and the compare over 7 * 10^10 (x, s) pairs. */
+static inline s32 Port_FLtKeyS16(u32 b) {
+    u32 e = (b >> 23) & 0xFF;
+    u32 m, sh, ip;
+
+    if (e < 127) { /* |x| < 1 */
+        return ((b & 0x80000000u) && (b & 0x7FFFFFFFu)) ? -1 : 0;
+    }
+    if (e >= 127 + 16) { /* |x| >= 65536, inf, NaN */
+        if (e == 0xFF && (b & 0x7FFFFF)) {
+            return 40000;
+        }
+        return (b & 0x80000000u) ? -40000 : 40000;
+    }
+    m = (b & 0x7FFFFF) | 0x800000;
+    sh = 150 - e;
+    ip = m >> sh;
+    if (b & 0x80000000u) {
+        return -(s32)(ip + ((m & ((1u << sh) - 1)) != 0));
+    }
+    return (s32)ip;
+}
+
 #endif

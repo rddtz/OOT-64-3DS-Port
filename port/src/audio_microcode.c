@@ -1252,6 +1252,150 @@ static void PortAudio_SimdSelfTest(void) {
 }
 #endif
 
+#if defined(__DSI__) && defined(DSI_AUDIO_BENCH)
+/* DSI_AUDIO_BENCH (test build): the DSi fast kernels against the scalar reference on random inputs (mismatches must be
+ * 0), then the fast kernels' cost in ARM9 cycles per sample (bus-cycle timer x 4), logged once at the first task */
+static u32 sBenchSeed = 12345;
+static u32 bench_rand(void) {
+    sBenchSeed = sBenchSeed * 1664525u + 1013904223u;
+    return sBenchSeed >> 8;
+}
+static s16 bench_s16(void) {
+    u32 r = bench_rand();
+    if ((r & 15) == 0) return (r & 16) ? 0x7fff : -0x8000; /* extremes for the saturations */
+    return (s16)(r >> 4);
+}
+static void bench_fill(u16 addr, int nbytes) {
+    s16* p = BUF_S16(addr);
+    int i;
+    for (i = 0; i < nbytes / 2; i++) p[i] = bench_s16();
+}
+static u32 bench_sum(u16 addr, int nbytes, u32 h) {
+    const u8* p = BUF_U8(addr);
+    int i;
+    for (i = 0; i < nbytes; i++) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+#define BENCH_N 160 /* samples per call, about one tick at 16 kHz */
+static const char* sBenchName[8];
+static u32 sBenchVal[8], sBenchCount;
+#define BENCH_LOG(name, v) (sBenchName[sBenchCount] = (name), sBenchVal[sBenchCount++] = (v))
+static void PortAudio_DsiBenchLog(void) { /* repeated: the on-screen log is a ring */
+    u32 i;
+    for (i = 0; i < sBenchCount; i++) PortDbgX(sBenchName[i], sBenchVal[i]);
+}
+static void PortAudio_DsiBench(void) {
+    extern u32 (*rsp_prof_clock)(void);
+    /* through volatile pointers: no constant-argument clones of the ITCM kernels */
+    void (*volatile resample)(u8, u16, s16*) = aResampleImpl;
+    void (*volatile adpcm)(u8, s16*) = aADPCMdecImpl;
+    void (*volatile envmix)(u16, u16, int, int, int, int, int, u32) = aEnvMixerImpl;
+    void (*volatile mix)(u16, s16, u16, u16) = aMixImpl;
+    static s16 st0[16], st1[16];
+    static u8 save[0xc00];
+    int bad = 0, t, k;
+    u32 c0, c1, h0, h1;
+    /* resample: pitch 0.25x .. 2x, flags continue and loop */
+    for (t = 0; t < 400; t++) {
+        u16 pitch = (u16)(0x2000 + bench_rand() % 0xe000);
+        u8 fl = (t & 3) == 3 ? 2 : 0;
+        for (k = 0; k < 16; k++) st0[k] = bench_s16();
+        st0[4] = (s16)bench_rand(), st0[5] = -(s16)(bench_rand() % 16) & ~1;
+        memcpy(st1, st0, sizeof st0);
+        bench_fill(0x400, 0x600);
+        memcpy(save, BUF_U8(0x400), 0x600);
+        rspa.in = 0x420, rspa.out = 0xc00, rspa.nbytes = BENCH_N * 2;
+        gPortAudioSimd = 0;
+        resample(fl, pitch, st0);
+        h0 = bench_sum(0xc00, BENCH_N * 2, bench_sum(0x400, 0x600, 0));
+        memcpy(BUF_U8(0x400), save, 0x600);
+        gPortAudioSimd = 1;
+        resample(fl, pitch, st1);
+        h1 = bench_sum(0xc00, BENCH_N * 2, bench_sum(0x400, 0x600, 0));
+        bad += h0 != h1 || memcmp(st0, st1, sizeof st0) != 0;
+    }
+    BENCH_LOG("resample mismatches", bad);
+    c0 = rsp_prof_clock();
+    for (t = 0; t < 64; t++) {
+        memset(st1, 0, sizeof st1);
+        resample(0, (u16)(0x6000 + t * 0x111), st1);
+    }
+    c1 = rsp_prof_clock();
+    BENCH_LOG("resample cyc/sample x100", (c1 - c0) * 400 / (64 * BENCH_N));
+    /* ADPCM: random codebooks, 4-bit and 2-bit frames */
+    bad = 0;
+    for (t = 0; t < 200; t++) {
+        u8 fl = (t & 1) ? 4 : 0;
+        for (k = 0; k < 8 * 2 * 8; k++) ((s16*)rspa.adpcm_table)[k] = (t & 2) ? bench_s16() : (s16)(bench_s16() >> 3);
+        for (k = 0; k < 16; k++) st0[k] = bench_s16();
+        memcpy(st1, st0, sizeof st0);
+        bench_fill(0x400, 0x200);
+        rspa.in = 0x400, rspa.out = 0x800, rspa.nbytes = BENCH_N * 2;
+        gPortAudioSimd = 0;
+        adpcm(fl, st0);
+        h0 = bench_sum(0x800, BENCH_N * 2 + 32, 0);
+        gPortAudioSimd = 1;
+        adpcm(fl, st1);
+        h1 = bench_sum(0x800, BENCH_N * 2 + 32, 0);
+        bad += h0 != h1 || memcmp(st0, st1, sizeof st0) != 0;
+    }
+    BENCH_LOG("adpcm mismatches", bad);
+    c0 = rsp_prof_clock();
+    for (t = 0; t < 64; t++) adpcm(t & 1 ? 4 : 0, st1);
+    c1 = rsp_prof_clock();
+    BENCH_LOG("adpcm cyc/sample x100", (c1 - c0) * 400 / (64 * BENCH_N));
+    /* envelope mixer: random volumes, ramps and flags */
+    bad = 0;
+    for (t = 0; t < 400; t++) {
+        u32 r = bench_rand();
+        u32 dests = (0x40u << 24) | (0x60u << 16) | (0x80u << 8) | 0xa0u;
+        int sw = r & 1, n3 = (r >> 1) & 1, n2 = (r >> 2) & 1, nl = (r >> 3) & 1, nr = (r >> 4) & 1;
+        if ((r & 0x60) != 0) n3 = n2 = nl = nr = 0; /* mostly the common unflipped variants */
+        rspa.vol[0] = (r & 0x80) ? 0 : (u16)bench_rand(), rspa.vol[1] = (u16)bench_rand();
+        rspa.rate[0] = (r & 0x100) ? 0 : (u16)bench_rand(), rspa.rate[1] = (u16)bench_rand();
+        rspa.vol_wet = (r & 0x200) ? 0 : (u16)bench_rand(), rspa.rate_wet = (r & 0x200) ? 0 : (u16)bench_rand();
+        bench_fill(0x200, 0xa00);
+        memcpy(save, BUF_U8(0x200), 0xa00);
+        gPortAudioSimd = 0;
+        envmix(0x200, BENCH_N, sw, n3, n2, nl, nr, dests);
+        h0 = bench_sum(0x200, 0xa00, 0);
+        memcpy(BUF_U8(0x200), save, 0xa00);
+        gPortAudioSimd = 1;
+        envmix(0x200, BENCH_N, sw, n3, n2, nl, nr, dests);
+        h1 = bench_sum(0x200, 0xa00, 0);
+        bad += h0 != h1;
+    }
+    BENCH_LOG("envmix mismatches", bad);
+    rspa.vol[0] = 0x4000, rspa.vol[1] = 0x3000, rspa.rate[0] = 0x10, rspa.rate[1] = 0xfff0;
+    rspa.vol_wet = 0x2000, rspa.rate_wet = 0;
+    c0 = rsp_prof_clock();
+    for (t = 0; t < 64; t++) envmix(0x200, BENCH_N, 0, 0, 0, 0, 0, (0x40u << 24) | (0x60u << 16) | (0x80u << 8) | 0xa0u);
+    c1 = rsp_prof_clock();
+    BENCH_LOG("envmix cyc/sample x100", (c1 - c0) * 400 / (64 * BENCH_N));
+    /* gain mixer */
+    bad = 0;
+    for (t = 0; t < 200; t++) {
+        s16 g = (t & 7) == 0 ? -0x8000 : (s16)bench_rand();
+        bench_fill(0x400, 0x800);
+        memcpy(save, BUF_U8(0x400), 0x800);
+        gPortAudioSimd = 0;
+        mix(BENCH_N * 2 / 16, g, 0x400, 0x800);
+        h0 = bench_sum(0x400, 0x800, 0);
+        memcpy(BUF_U8(0x400), save, 0x800);
+        gPortAudioSimd = 1;
+        mix(BENCH_N * 2 / 16, g, 0x400, 0x800);
+        h1 = bench_sum(0x400, 0x800, 0);
+        bad += h0 != h1;
+    }
+    BENCH_LOG("mix mismatches", bad);
+    c0 = rsp_prof_clock();
+    for (t = 0; t < 64; t++) mix(BENCH_N * 2 / 16, 0x1234, 0x400, 0x800);
+    c1 = rsp_prof_clock();
+    BENCH_LOG("mix cyc/sample x100", (c1 - c0) * 400 / (64 * BENCH_N));
+    gPortAudioSimd = 1;
+}
+#endif
+
 /* ---- dispatcher: decode the Acmd words exactly as abi.h / synthesis.c encode them --------- */
 
 void PortAudio_RunTask(OSTask* task) {
@@ -1286,6 +1430,13 @@ void PortAudio_RunTask(OSTask* task) {
             if (gPortAudioSpMin == 0 || (u32)sp < gPortAudioSpMin) gPortAudioSpMin = (u32)sp;
         }
 #endif
+    }
+#endif
+#if defined(__DSI__) && defined(DSI_AUDIO_BENCH)
+    {
+        static int sBenched;
+        if (!sBenched) PortAudio_DsiBench();
+        if ((sBenched++ & 255) == 0) PortAudio_DsiBenchLog();
     }
 #endif
     for (k = 0; k < n; k++) {

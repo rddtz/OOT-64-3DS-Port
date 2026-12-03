@@ -34,8 +34,38 @@ void Lib_MemSet(u8* dest, size_t len, u8 val) {
  * @param angle binang
  * @return cos(angle)
  */
+#ifdef __DSI__
+/* DSi: sins(angle) * SHT_MINV for the 1024 table entries, made once with that same multiply; the sign is put on the
+ * product's bits (-(v * k) == (-v) * k, and a zero entry stays +0 as (f32)-0 is +0) */
+static u32 sSinTableF[0x400];
+static s32 sSinTableFReady;
+
+static f32 Math_SinTableF(u16 angle) {
+    u32 b;
+
+    if (!sSinTableFReady) {
+        s32 i;
+        for (i = 0; i < 0x400; i++) {
+            f32 f = sins(i << 4) * SHT_MINV;
+            sSinTableF[i] = *(u32*)&f;
+        }
+        sSinTableFReady = true;
+    }
+    angle >>= 4;
+    b = sSinTableF[(angle & 0x400) ? 0x3FF - (angle & 0x3FF) : (angle & 0x3FF)];
+    if ((angle & 0x800) && b != 0) {
+        b ^= 0x80000000;
+    }
+    return *(f32*)&b;
+}
+#endif
+
 f32 Math_CosS(s16 angle) {
+#ifdef __DSI__
+    return Math_SinTableF((u16)angle + 0x4000);
+#else
     return coss(angle) * SHT_MINV;
+#endif
 }
 
 /**
@@ -43,7 +73,11 @@ f32 Math_CosS(s16 angle) {
  * @return sin(angle)
  */
 f32 Math_SinS(s16 angle) {
+#ifdef __DSI__
+    return Math_SinTableF(angle);
+#else
     return sins(angle) * SHT_MINV;
+#endif
 }
 
 /**

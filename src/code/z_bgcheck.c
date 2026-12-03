@@ -17,6 +17,7 @@
 #define BGCHECK_KEY_BELOW_POLY(key, vtxList, poly)                                                                      \
     ((key) < (vtxList)[COLPOLY_VTX_INDEX((poly)->flags_vIA)].y &&                                                      \
      (key) < (vtxList)[COLPOLY_VTX_INDEX((poly)->flags_vIB)].y && (key) < (vtxList)[(poly)->vIC].y)
+
 #endif
 #include "bgcheck.h"
 #include "play_state.h"
@@ -350,6 +351,57 @@ void CollisionPoly_GetVerticesByBgId(CollisionPoly* poly, s32 bgId, CollisionCon
 }
 
 #ifdef __DSI__
+/* DSi: what the sphere-vs-wall loops compute from a poly's normal alone, memoized by the three s16 normal values
+ * (the key, so a dyna poly whose normal changed misses): the same expressions as the loops, done once per normal */
+typedef struct BgCheckNormMemo {
+    /* 0x00 */ u32 key0; // normal.x | normal.y << 16
+    /* 0x04 */ u32 key1; // normal.z | 1 << 16 (a zeroed entry never matches)
+    /* 0x08 */ f32 nx;
+    /* 0x0C */ f32 ny;
+    /* 0x10 */ f32 nz;
+    /* 0x14 */ f32 normalXZ;    // sqrtf(SQ(nx) + SQ(nz))
+    /* 0x18 */ f32 normMag;     // sqrtf(SQ(nx) + SQ(ny) + SQ(nz)), Math3D_DistPlaneToPos's divisor
+    /* 0x1C */ f32 invNormalXZ; // 1.0f / normalXZ
+    /* 0x20 */ f32 absNzInv;    // fabsf(nz) * invNormalXZ
+    /* 0x24 */ f32 absNxInv;    // fabsf(nx) * invNormalXZ
+    /* 0x28 */ s32 normZero;    // IS_ZERO(normMag): Math3D_DistPlaneToPos returns 0.0f
+} BgCheckNormMemo;
+
+#define BGCHECK_NORM_MEMO_BITS 8
+static BgCheckNormMemo sBgCheckNormMemo[1 << BGCHECK_NORM_MEMO_BITS];
+
+static BgCheckNormMemo* BgCheck_NormMemo(CollisionPoly* poly) {
+    u32 key0 = (u16)poly->normal.x | ((u32)(u16)poly->normal.y << 16);
+    u32 key1 = (u16)poly->normal.z | (1 << 16);
+    u32 h = key0 ^ (key0 >> 13) ^ (key1 * 0x9E3779B1u);
+    BgCheckNormMemo* m = &sBgCheckNormMemo[(h ^ (h >> 16)) & ((1 << BGCHECK_NORM_MEMO_BITS) - 1)];
+
+    if (m->key0 != key0 || m->key1 != key1) {
+        f32 nx = COLPOLY_GET_NORMAL(poly->normal.x);
+        f32 ny = COLPOLY_GET_NORMAL(poly->normal.y);
+        f32 nz = COLPOLY_GET_NORMAL(poly->normal.z);
+
+        m->key0 = key0;
+        m->key1 = key1;
+        m->nx = nx;
+        m->ny = ny;
+        m->nz = nz;
+        m->normalXZ = sqrtf(SQ(nx) + SQ(nz));
+        m->normMag = sqrtf(SQ(nx) + SQ(ny) + SQ(nz));
+        m->normZero = IS_ZERO(m->normMag);
+        m->invNormalXZ = 1.0f / m->normalXZ;
+        m->absNzInv = fabsf(nz) * m->invNormalXZ;
+        m->absNxInv = fabsf(nx) * m->invNormalXZ;
+    }
+    return m;
+}
+
+f32 Math3D_Planef(f32 nx, f32 ny, f32 nz, f32 originDist, Vec3f* pointOnPlane); /* sys_math3d.c */
+
+/* Math3D_DistPlaneToPos(nx, ny, nz, originDist, p) with the memo's divisor */
+#define BGCHECK_MEMO_DIST_PLANE(m, originDist, p) \
+    ((m)->normZero ? 0.0f : Math3D_Planef((m)->nx, (m)->ny, (m)->nz, (originDist), (p)) / (m)->normMag)
+
 /**
  * DSi: the bounding-square test that Math3D_TriChkPointPara{X,Y,Z}Impl starts with (Math3D_CirSquareVsTriSquare),
  * on the s16 vertices before they are converted: s16 -> f32 is exact and keeps the order, so the min and max are the
@@ -799,6 +851,7 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
     f32 xMax;
 #ifdef __DSI__
     s32 yKey;
+    BgCheckNormMemo* nm;
 #endif
 
     result = false;
@@ -826,11 +879,20 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
             break;
         }
 
+#ifdef __DSI__
+        nm = BgCheck_NormMemo(curPoly);
+        nx = nm->nx;
+        ny = nm->ny;
+        nz = nm->nz;
+        normalXZ = nm->normalXZ;
+        planeDist = BGCHECK_MEMO_DIST_PLANE(nm, curPoly->dist, &resultPos);
+#else
         nx = COLPOLY_GET_NORMAL(curPoly->normal.x);
         ny = COLPOLY_GET_NORMAL(curPoly->normal.y);
         nz = COLPOLY_GET_NORMAL(curPoly->normal.z);
         normalXZ = sqrtf(SQ(nx) + SQ(nz));
         planeDist = Math3D_DistPlaneToPos(nx, ny, nz, curPoly->dist, &resultPos);
+#endif
         if (radius < fabsf(planeDist) || COLPOLY_VTX_CHECK_FLAGS_ANY(curPoly->flags_vIA, xpFlags)) {
             if (curNode->next == SS_NULL) {
                 break;
@@ -842,8 +904,13 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
 
         ASSERT(!IS_ZERO(normalXZ), "!IS_ZERO(ac_size)", "../z_bgcheck.c", 2854);
 
+#ifdef __DSI__
+        invNormalXZ = nm->invNormalXZ;
+        temp_f16 = nm->absNzInv;
+#else
         invNormalXZ = 1.0f / normalXZ;
         temp_f16 = fabsf(nz) * invNormalXZ;
+#endif
         if (temp_f16 < 0.4f) {
             if (curNode->next == SS_NULL) {
                 break;
@@ -912,11 +979,20 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
             break;
         }
 
+#ifdef __DSI__
+        nm = BgCheck_NormMemo(curPoly);
+        nx = nm->nx;
+        ny = nm->ny;
+        nz = nm->nz;
+        normalXZ = nm->normalXZ;
+        planeDist = BGCHECK_MEMO_DIST_PLANE(nm, curPoly->dist, &resultPos);
+#else
         nx = COLPOLY_GET_NORMAL(curPoly->normal.x);
         ny = COLPOLY_GET_NORMAL(curPoly->normal.y);
         nz = COLPOLY_GET_NORMAL(curPoly->normal.z);
         normalXZ = sqrtf(SQ(nx) + SQ(nz));
         planeDist = Math3D_DistPlaneToPos(nx, ny, nz, curPoly->dist, &resultPos);
+#endif
         if (radius < fabsf(planeDist) || COLPOLY_VTX_CHECK_FLAGS_ANY(curPoly->flags_vIA, xpFlags)) {
             if (curNode->next == SS_NULL) {
                 break;
@@ -928,8 +1004,13 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
 
         ASSERT(!IS_ZERO(normalXZ), "!IS_ZERO(ac_size)", "../z_bgcheck.c", 2964);
 
+#ifdef __DSI__
+        invNormalXZ = nm->invNormalXZ;
+        temp_f16 = nm->absNxInv;
+#else
         invNormalXZ = 1.0f / normalXZ;
         temp_f16 = fabsf(nx) * invNormalXZ;
+#endif
         if (temp_f16 < 0.4f) {
             if (curNode->next == SS_NULL) {
                 break;
@@ -3428,6 +3509,9 @@ s32 BgCheck_SphVsDynaWallInBgActor(CollisionContext* colCtx, u16 xpFlags, DynaCo
     f32 intersect;
     s32 result = false;
     CollisionPoly* poly;
+#ifdef __DSI__
+    BgCheckNormMemo* nm;
+#endif
     SSNode* curNode;
     f32 nx;
     f32 ny;
@@ -3455,11 +3539,22 @@ s32 BgCheck_SphVsDynaWallInBgActor(CollisionContext* colCtx, u16 xpFlags, DynaCo
     while (true) {
         polyId = curNode->polyId;
         poly = &dyna->polyList[polyId];
+#ifdef __DSI__
+        nm = BgCheck_NormMemo(poly);
+        nx = nm->nx;
+        ny = nm->ny;
+        nz = nm->nz;
+        normalXZ = nm->normalXZ;
+        ASSERT(!IS_ZERO(normalXZ), "!IS_ZERO(ac_size)", "../z_bgcheck.c", 7382);
+
+        planeDist = BGCHECK_MEMO_DIST_PLANE(nm, poly->dist, &resultPos);
+#else
         CollisionPoly_GetNormalF(poly, &nx, &ny, &nz);
         normalXZ = sqrtf(SQ(nx) + SQ(nz));
         ASSERT(!IS_ZERO(normalXZ), "!IS_ZERO(ac_size)", "../z_bgcheck.c", 7382);
 
         planeDist = Math3D_DistPlaneToPos(nx, ny, nz, poly->dist, &resultPos);
+#endif
         if (radius < fabsf(planeDist) || COLPOLY_VTX_CHECK_FLAGS_ANY(poly->flags_vIA, xpFlags)) {
             if (curNode->next == SS_NULL) {
                 break;
@@ -3468,8 +3563,13 @@ s32 BgCheck_SphVsDynaWallInBgActor(CollisionContext* colCtx, u16 xpFlags, DynaCo
                 continue;
             }
         }
+#ifdef __DSI__
+        invNormalXZ = nm->invNormalXZ;
+        temp_f18 = nm->absNzInv;
+#else
         invNormalXZ = 1.0f / normalXZ;
         temp_f18 = fabsf(nz) * invNormalXZ;
+#endif
         if (temp_f18 < 0.4f) {
             if (curNode->next == SS_NULL) {
                 break;
@@ -3530,11 +3630,22 @@ s32 BgCheck_SphVsDynaWallInBgActor(CollisionContext* colCtx, u16 xpFlags, DynaCo
     while (true) {
         polyId = curNode->polyId;
         poly = &dyna->polyList[polyId];
+#ifdef __DSI__
+        nm = BgCheck_NormMemo(poly);
+        nx = nm->nx;
+        ny = nm->ny;
+        nz = nm->nz;
+        normalXZ = nm->normalXZ;
+        ASSERT(!IS_ZERO(normalXZ), "!IS_ZERO(ac_size)", "../z_bgcheck.c", 7489);
+
+        planeDist = BGCHECK_MEMO_DIST_PLANE(nm, poly->dist, &resultPos);
+#else
         CollisionPoly_GetNormalF(poly, &nx, &ny, &nz);
         normalXZ = sqrtf(SQ(nx) + SQ(nz));
         ASSERT(!IS_ZERO(normalXZ), "!IS_ZERO(ac_size)", "../z_bgcheck.c", 7489);
 
         planeDist = Math3D_DistPlaneToPos(nx, ny, nz, poly->dist, &resultPos);
+#endif
         if (radius < fabsf(planeDist) || COLPOLY_VTX_CHECK_FLAGS_ANY(poly->flags_vIA, xpFlags)) {
             if (curNode->next == SS_NULL) {
                 break;
@@ -3544,8 +3655,13 @@ s32 BgCheck_SphVsDynaWallInBgActor(CollisionContext* colCtx, u16 xpFlags, DynaCo
             }
         }
 
+#ifdef __DSI__
+        invNormalXZ = nm->invNormalXZ;
+        temp_f18 = nm->absNxInv;
+#else
         invNormalXZ = 1.0f / normalXZ;
         temp_f18 = fabsf(nx) * invNormalXZ;
+#endif
         if (temp_f18 < 0.4f) {
             if (curNode->next == SS_NULL) {
                 break;

@@ -85,6 +85,13 @@ u8* const gPortDmemDtcmEnd = __dtcm_bss_end; /* sDmem is in DTCM .sbss (DSI_DMEM
 
 typedef s16 PortAdpcmState[16];
 
+#if defined(__DSI__)
+/* PORT PERF (DSi): the command state and the resample taps in DTCM: the ADPCM codebook is read for every 16 samples
+ * and the taps for every resampled one, from main RAM they cost a bus access each time they are not cached */
+#define AUDIO_DTCM(s) __attribute__((section(".dtcm.audio_" s)))
+#else
+#define AUDIO_DTCM(s)
+#endif
 static struct {
     u16 in;
     u16 out;
@@ -97,7 +104,7 @@ static struct {
     s16 adpcm_table[8][2][8];
     u16 filter_count;
     s16 filter[8];
-} rspa;
+} rspa AUDIO_DTCM("state");
 
 #if defined(__3DS__) && defined(__ARM_ARCH_6K__)
 /* PORT PERF (2026-10-14): ADPCM coefficients packed for ARMv6 SMLAD, per codebook entry (table index) and output
@@ -108,7 +115,7 @@ static u32 sAdpcmPk[8][8][5];
 static u8 sAdpcmPkValid;
 #endif
 
-static const s16 resample_table[64][4] __attribute__((aligned(8))) = {
+static const s16 resample_table[64][4] __attribute__((aligned(8))) AUDIO_DTCM("taps") = {
     { 0x0c39, 0x66ad, 0x0d46, 0xffdf }, { 0x0b39, 0x6696, 0x0e5f, 0xffd8 }, { 0x0a44, 0x6669, 0x0f83, 0xffd0 },
     { 0x095a, 0x6626, 0x10b4, 0xffc8 }, { 0x087d, 0x65cd, 0x11f0, 0xffbf }, { 0x07ab, 0x655e, 0x1338, 0xffb6 },
     { 0x06e4, 0x64d9, 0x148c, 0xffac }, { 0x0628, 0x643f, 0x15eb, 0xffa1 }, { 0x0577, 0x638f, 0x1756, 0xff96 },

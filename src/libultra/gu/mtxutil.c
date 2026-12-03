@@ -1,4 +1,10 @@
 #include "ultra64.h"
+#ifdef __DSI__
+/* DSi: the float -> s15.16 conversion on the bits (same results as the multiply and libgcc's conversion) */
+#include "port_softfloat.h"
+#undef FTOFIX32
+#define FTOFIX32(x) Port_FToFix32(*(u32*)&(x))
+#endif
 
 void guMtxF2L(f32 mf[4][4], Mtx* m) {
     s32 i, j;

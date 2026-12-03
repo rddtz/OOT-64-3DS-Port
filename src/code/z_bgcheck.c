@@ -340,6 +340,48 @@ void CollisionPoly_GetVerticesByBgId(CollisionPoly* poly, s32 bgId, CollisionCon
     }
 }
 
+#ifdef __DSI__
+/**
+ * DSi: the bounding-square test that Math3D_TriChkPointPara{X,Y,Z}Impl starts with (Math3D_CirSquareVsTriSquare),
+ * on the s16 vertices before they are converted: s16 -> f32 is exact and keeps the order, so the min and max are the
+ * same values, and the four float tests are the same operations. A poly that fails it gives false before any
+ * vertex conversion; one that passes runs the full check unchanged. `ca`/`cb`: vertex components (0 x, 1 y, 2 z).
+ */
+static s32 BgCheck_PolySquareChk(CollisionPoly* poly, Vec3s* vtxList, s32 ca, s32 cb, f32 a, f32 b, f32 radius) {
+    s16* v0 = &vtxList[COLPOLY_VTX_INDEX(poly->flags_vIA)].x;
+    s16* v1 = &vtxList[COLPOLY_VTX_INDEX(poly->flags_vIB)].x;
+    s16* v2 = &vtxList[poly->vIC].x;
+    s32 minA = v0[ca], maxA = minA, minB = v0[cb], maxB = minB, t;
+
+    t = v1[ca];
+    if (t < minA) {
+        minA = t;
+    } else if (t > maxA) {
+        maxA = t;
+    }
+    t = v2[ca];
+    if (t < minA) {
+        minA = t;
+    } else if (t > maxA) {
+        maxA = t;
+    }
+    t = v1[cb];
+    if (t < minB) {
+        minB = t;
+    } else if (t > maxB) {
+        maxB = t;
+    }
+    t = v2[cb];
+    if (t < minB) {
+        minB = t;
+    } else if (t > maxB) {
+        maxB = t;
+    }
+    return ((f32)minA - radius) <= a && ((f32)maxA + radius) >= a && ((f32)minB - radius) <= b &&
+           ((f32)maxB + radius) >= b;
+}
+#endif
+
 /**
  * Checks if point (`x`,`z`) is within `chkDist` of `poly`, computing `yIntersect` if true
  * Determinant max 300.0f
@@ -354,6 +396,11 @@ s32 CollisionPoly_CheckYIntersectApprox1(CollisionPoly* poly, Vec3s* vtxList, f3
     Vec3s* vB;
     Vec3s* vC;
 
+#ifdef __DSI__
+    if (!BgCheck_PolySquareChk(poly, vtxList, 2, 0, z, x, chkDist)) {
+        return false;
+    }
+#endif
     vA = &vtxList[COLPOLY_VTX_INDEX(poly->flags_vIA)];
     Math_Vec3s_ToVec3f(&polyVerts[0], vA);
     vB = &vtxList[COLPOLY_VTX_INDEX(poly->flags_vIB)];
@@ -379,6 +426,11 @@ s32 CollisionPoly_CheckYIntersect(CollisionPoly* poly, Vec3s* vtxList, f32 x, f3
     f32 ny;
     f32 nz;
 
+#ifdef __DSI__
+    if (!BgCheck_PolySquareChk(poly, vtxList, 2, 0, z, x, chkDist)) {
+        return false;
+    }
+#endif
     CollisionPoly_GetVertices(poly, vtxList, polyVerts);
     CollisionPoly_GetNormalF(poly, &nx, &ny, &nz);
     return Math3D_TriChkPointParaYIntersectInsideTri(&polyVerts[0], &polyVerts[1], &polyVerts[2], nx, ny, nz,
@@ -403,6 +455,11 @@ s32 CollisionPoly_CheckXIntersectApprox(CollisionPoly* poly, Vec3s* vtxList, f32
     f32 ny;
     f32 nz;
 
+#ifdef __DSI__
+    if (!BgCheck_PolySquareChk(poly, vtxList, 1, 2, y, z, 1.0f)) {
+        return false;
+    }
+#endif
     CollisionPoly_GetVertices(poly, vtxList, polyVerts);
     CollisionPoly_GetNormalF(poly, &nx, &ny, &nz);
     return Math3D_TriChkPointParaXIntersect(&polyVerts[0], &polyVerts[1], &polyVerts[2], nx, ny, nz, poly->dist, y, z,
@@ -419,6 +476,11 @@ s32 CollisionPoly_CheckZIntersectApprox(CollisionPoly* poly, Vec3s* vtxList, f32
     f32 ny;
     f32 nz;
 
+#ifdef __DSI__
+    if (!BgCheck_PolySquareChk(poly, vtxList, 0, 1, x, y, 1.0f)) {
+        return false;
+    }
+#endif
     CollisionPoly_GetVertices(poly, vtxList, polyVerts);
     CollisionPoly_GetNormalF(poly, &nx, &ny, &nz);
     return Math3D_TriChkPointParaZIntersect(&polyVerts[0], &polyVerts[1], &polyVerts[2], nx, ny, nz, poly->dist, x, y,

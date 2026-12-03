@@ -944,7 +944,8 @@ static inline __attribute__((always_inline)) void envmix_dsp_body(PortEnvMix* e,
     } while (n > 0);
 }
 
-AITCM static void __attribute__((noinline)) envmix_dsp_any(PortEnvMix* e, int dry0, int dry1, int wet) {
+/* rare (a sign flip or one side silent): left in main RAM, ITCM is full */
+static void __attribute__((noinline)) envmix_dsp_any(PortEnvMix* e, int dry0, int dry1, int wet) {
     envmix_dsp_body(e, dry0, dry1, wet, e->swapped[0], 1);
 }
 
@@ -964,7 +965,7 @@ AITCM static void envmix_dsp(PortEnvMix e) {
 }
 #endif
 
-static void aEnvMixerImpl(u16 in_addr, u16 n_samples, int swap_reverb, int neg_3, int neg_2, int neg_left,
+AITCM static void aEnvMixerImpl(u16 in_addr, u16 n_samples, int swap_reverb, int neg_3, int neg_2, int neg_left,
                           int neg_right, u32 wet_dry_addr) {
     PortEnvMix e;
     e.in = BUF_S16(in_addr);
@@ -1078,7 +1079,7 @@ AITCM static void mix_dsp(s32 nbytes, s16 gain, s16* in_s, s16* out_s) {
 }
 #endif
 
-static void aMixImpl(u16 count, s16 gain, u16 in_addr, u16 out_addr) {
+AITCM static void aMixImpl(u16 count, s16 gain, u16 in_addr, u16 out_addr) {
     s32 nbytes = DMEM_FIT(out_addr, ROUND_UP_32(ROUND_DOWN_16(count << 4)), 32);
     s16* in = BUF_S16(in_addr);
     s16* out = BUF_S16(out_addr);
@@ -1096,7 +1097,8 @@ static void aMixImpl(u16 count, s16 gain, u16 in_addr, u16 out_addr) {
     mix_scalar(nbytes, gain, in, out);
 }
 
-AITCM static void aS8DecImpl(u8 flags, s16* state) {
+/* not used by OoT's sequences or sound effects: left in main RAM, ITCM is full */
+static void aS8DecImpl(u8 flags, s16* state) {
     u8* in = BUF_U8(rspa.in);
     s16* out = BUF_S16(rspa.out);
     s32 nbytes = DMEM_FIT(rspa.out, ROUND_UP_32(rspa.nbytes) + 32, 32) - 32;
@@ -1166,7 +1168,7 @@ static void aResampleZohImpl(u16 pitch, u16 start_fract) {
     } while (nbytes > 0);
 }
 
-static void aInterlImpl(u16 in_addr, u16 out_addr, u16 n_samples) {
+AITCM static void aInterlImpl(u16 in_addr, u16 out_addr, u16 n_samples) {
     s16* in = BUF_S16(in_addr);
     s16* out = BUF_S16(out_addr);
     int n = DMEM_FIT(out_addr, DMEM_LEN(ROUND_UP_8(n_samples) * 2), 16) / 2; /* samples out; reads twice as many */
@@ -1199,7 +1201,7 @@ static void aInterlImpl(u16 in_addr, u16 out_addr, u16 n_samples) {
 #define FIR_PACK(lo, hi) (((u32)SAT16_SHR15(lo) & 0xffff) | ((u32)SAT16_SHR15(hi) << 16))
 /* filter_dsp for a single tap f[3] = c (the identity filter of lowpass cutoff 0, 42% of the filter commands on the
  * title screen): out[i] = clamp16((tmp[i + 4] * c + 0x4000) >> 15), a 4-sample delay */
-static void filter1_dsp(s16* buf, int count, s16* hist, s32 c) {
+AITCM static void filter1_dsp(s16* buf, int count, s16* hist, s32 c) {
     u32* p = (u32*)buf;
     u32 X2 = (u16)hist[4] | ((u32)(u16)hist[5] << 16), X3 = (u16)hist[6] | ((u32)(u16)hist[7] << 16);
     u32 X4, X5, X6, X7;
@@ -1221,7 +1223,7 @@ static void filter1_dsp(s16* buf, int count, s16* hist, s32 c) {
  * out[2h] = sum_m tmp[2h + 2m] * f[7 - 2m] + tmp[2h + 2m + 1] * f[6 - 2m], out[2h + 1] likewise shifted by one.
  * The caller checks sum |f| <= 0xffff, so 0x4000 + the 8 products stay inside s32 and the s64 sum of the scalar
  * loop is not needed. buf must be 4-byte aligned. Returns the last 8 input samples in hist (the new state). */
-static void filter_dsp(s16* buf, int count, s16* hist, const s16* f) {
+AITCM static void filter_dsp(s16* buf, int count, s16* hist, const s16* f) {
     u32* p = (u32*)buf;
     u32 F0 = (u16)f[0] | ((u32)(u16)f[1] << 16), F1 = (u16)f[2] | ((u32)(u16)f[3] << 16);
     u32 F2 = (u16)f[4] | ((u32)(u16)f[5] << 16), F3 = (u16)f[6] | ((u32)(u16)f[7] << 16);
@@ -1245,7 +1247,46 @@ static void filter_dsp(s16* buf, int count, s16* hist, const s16* f) {
 }
 #endif
 
-static void aFilterImpl(u8 flags, u16 count_or_buf, u32 addr) {
+/* The 8-tap FIR of aFilterImpl, the reference loop (main RAM: the DSi takes filter_dsp / filter1_dsp) */
+static void __attribute__((noinline)) filter_scalar(s16* buf, int count, s16* tmp) {
+    int i, j;
+#if defined(__3DS__) && defined(__ARM_ARCH_6K__)
+    /* PORT PERF (2026-09-30): the 8-tap FIR with ARMv6 SMLALD (two 16x16 products accumulated into 64
+     * bits per instruction; same sums as the scalar loop). Reversed coefficients are packed in pairs
+     * (frev[j] = filter[7 - j]), the input pairs are read straight from tmp. */
+    s16 frev[8] __attribute__((aligned(4)));
+    for (j = 0; j < 8; j++) frev[j] = rspa.filter[7 - j];
+#endif
+    do {
+        memcpy(tmp + 8, buf, 8 * sizeof(s16));
+        for (i = 0; i < 8; i++) {
+#if defined(__3DS__) && defined(__ARM_ARCH_6K__)
+            u32 lo = 0x4000, hi = 0; /* round term */
+            const u32* fp = (const u32*)frev;
+            for (j = 0; j < 8; j += 2) {
+                /* tmp[i + j] and tmp[i + j + 1] as one word (unaligned when i is odd: build it) */
+                u32 x = (u16)tmp[i + j] | ((u32)(u16)tmp[i + j + 1] << 16);
+                __asm__("smlald %0, %1, %2, %3" : "+r"(lo), "+r"(hi) : "r"(x), "r"(fp[j >> 1]));
+            }
+            {
+                s64 sample = (s64)(((u64)hi << 32) | lo);
+                buf[i] = clamp16((s32)(sample >> 15));
+            }
+#else
+            s64 sample = 0x4000; // round term
+            for (j = 0; j < 8; j++) {
+                sample += tmp[i + j] * rspa.filter[7 - j];
+            }
+            buf[i] = clamp16((s32)(sample >> 15));
+#endif
+        }
+        memcpy(tmp, tmp + 8, 8 * sizeof(s16));
+        buf += 8;
+        count -= 8 * sizeof(s16);
+    } while (count > 0);
+}
+
+AITCM static void aFilterImpl(u8 flags, u16 count_or_buf, u32 addr) {
     s16* state_or_filter = ext_state(addr);
     if (flags > A_INIT) {
         rspa.filter_count = DMEM_LEN(ROUND_UP_16(count_or_buf));
@@ -1254,7 +1295,7 @@ static void aFilterImpl(u8 flags, u16 count_or_buf, u32 addr) {
         s16 tmp[16], tmp2[8];
         int count = DMEM_FIT(count_or_buf, rspa.filter_count, 16);
         s16* buf = BUF_S16(count_or_buf);
-        int i, j;
+        int i;
 
         if (flags == A_INIT) {
             memset(tmp, 0, 8 * sizeof(s16));
@@ -1275,52 +1316,14 @@ static void aFilterImpl(u8 flags, u16 count_or_buf, u32 addr) {
             if ((rspa.filter[0] | rspa.filter[1] | rspa.filter[2] | rspa.filter[4] | rspa.filter[5] | rspa.filter[6] |
                  rspa.filter[7]) == 0) {
                 filter1_dsp(buf, count, tmp, rspa.filter[3]);
-                memcpy(state_or_filter, tmp, 8 * sizeof(s16));
-                memcpy(state_or_filter + 8, rspa.filter, 8 * sizeof(s16));
-                return;
-            }
-            if (l1 <= 0xffff) {
+            } else if (l1 <= 0xffff) {
                 filter_dsp(buf, count, tmp, rspa.filter);
-                memcpy(state_or_filter, tmp, 8 * sizeof(s16));
-                memcpy(state_or_filter + 8, rspa.filter, 8 * sizeof(s16));
-                return;
+            } else {
+                filter_scalar(buf, count, tmp);
             }
-        }
+        } else
 #endif
-#if defined(__3DS__) && defined(__ARM_ARCH_6K__)
-        /* PORT PERF (2026-09-30): the 8-tap FIR with ARMv6 SMLALD (two 16x16 products accumulated into 64
-         * bits per instruction; same sums as the scalar loop). Reversed coefficients are packed in pairs
-         * (frev[j] = filter[7 - j]), the input pairs are read straight from tmp. */
-        s16 frev[8] __attribute__((aligned(4)));
-        for (j = 0; j < 8; j++) frev[j] = rspa.filter[7 - j];
-#endif
-        do {
-            memcpy(tmp + 8, buf, 8 * sizeof(s16));
-            for (i = 0; i < 8; i++) {
-#if defined(__3DS__) && defined(__ARM_ARCH_6K__)
-                u32 lo = 0x4000, hi = 0; /* round term */
-                const u32* fp = (const u32*)frev;
-                for (j = 0; j < 8; j += 2) {
-                    /* tmp[i + j] and tmp[i + j + 1] as one word (unaligned when i is odd: build it) */
-                    u32 x = (u16)tmp[i + j] | ((u32)(u16)tmp[i + j + 1] << 16);
-                    __asm__("smlald %0, %1, %2, %3" : "+r"(lo), "+r"(hi) : "r"(x), "r"(fp[j >> 1]));
-                }
-                {
-                    s64 sample = (s64)(((u64)hi << 32) | lo);
-                    buf[i] = clamp16((s32)(sample >> 15));
-                }
-#else
-                s64 sample = 0x4000; // round term
-                for (j = 0; j < 8; j++) {
-                    sample += tmp[i + j] * rspa.filter[7 - j];
-                }
-                buf[i] = clamp16((s32)(sample >> 15));
-#endif
-            }
-            memcpy(tmp, tmp + 8, 8 * sizeof(s16));
-            buf += 8;
-            count -= 8 * sizeof(s16);
-        } while (count > 0);
+        filter_scalar(buf, count, tmp);
 
         memcpy(state_or_filter, tmp, 8 * sizeof(s16));
         memcpy(state_or_filter + 8, rspa.filter, 8 * sizeof(s16));

@@ -405,14 +405,21 @@ f32 Math3D_Planef(f32 nx, f32 ny, f32 nz, f32 originDist, Vec3f* pointOnPlane); 
 /**
  * DSi: the bounding-square test that Math3D_TriChkPointPara{X,Y,Z}Impl starts with (Math3D_CirSquareVsTriSquare),
  * on the s16 vertices before they are converted: s16 -> f32 is exact and keeps the order, so the min and max are the
- * same values, and the four float tests are the same operations. A poly that fails it gives false before any
- * vertex conversion; one that passes runs the full check unchanged. `ca`/`cb`: vertex components (0 x, 1 y, 2 z).
+ * same values. The four float tests are reduced to integer bounds on those min and max (Port_SqLast, exact). A poly
+ * that fails it gives false before any vertex conversion; one that passes runs the full check unchanged. `ca`/`cb`: vertex components (0 x, 1 y, 2 z).
  */
 static s32 BgCheck_PolySquareChk(CollisionPoly* poly, Vec3s* vtxList, s32 ca, s32 cb, f32 a, f32 b, f32 radius) {
+    /* the four float tests as s16 bounds (Port_SqLast), for the last (a, b, radius): a poly list is walked with the
+     * same point and radius */
+    static struct {
+        u32 a, b, r, valid;
+        s32 minA, maxA, minB, maxB;
+    } sLast;
     s16* v0 = &vtxList[COLPOLY_VTX_INDEX(poly->flags_vIA)].x;
     s16* v1 = &vtxList[COLPOLY_VTX_INDEX(poly->flags_vIB)].x;
     s16* v2 = &vtxList[poly->vIC].x;
     s32 minA = v0[ca], maxA = minA, minB = v0[cb], maxB = minB, t;
+    u32 ka = *(u32*)&a, kb = *(u32*)&b, kr = *(u32*)&radius;
 
     t = v1[ca];
     if (t < minA) {
@@ -438,8 +445,17 @@ static s32 BgCheck_PolySquareChk(CollisionPoly* poly, Vec3s* vtxList, s32 ca, s3
     } else if (t > maxB) {
         maxB = t;
     }
-    return ((f32)minA - radius) <= a && ((f32)maxA + radius) >= a && ((f32)minB - radius) <= b &&
-           ((f32)maxB + radius) >= b;
+    if (!sLast.valid || sLast.a != ka || sLast.b != kb || sLast.r != kr) {
+        sLast.a = ka;
+        sLast.b = kb;
+        sLast.r = kr;
+        sLast.valid = true;
+        sLast.minA = Port_SqLast(true, a, radius);      /* (min - radius) <= a  <=>  min <= this */
+        sLast.maxA = Port_SqLast(false, a, radius) + 1; /* (max + radius) >= a  <=>  max >= this */
+        sLast.minB = Port_SqLast(true, b, radius);
+        sLast.maxB = Port_SqLast(false, b, radius) + 1;
+    }
+    return minA <= sLast.minA && maxA >= sLast.maxA && minB <= sLast.minB && maxB >= sLast.maxB;
 }
 #endif
 

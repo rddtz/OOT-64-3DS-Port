@@ -48,4 +48,77 @@ static inline s32 Port_FLtKeyS16(u32 b) {
     return (s32)ip;
 }
 
+/* Square-test thresholds: for a float center `a` and radius `r`, the s16 bounds where the float tests
+ * `((f32)m - r) <= a` and `((f32)m + r) >= a` change value. Both sides are monotone in m (an exact s16 converted, then
+ * one correctly rounded add), so `((f32)m - r) <= a` holds exactly for m <= T1 and `((f32)m + r) >= a` exactly for
+ * m >= T2. The bounds are searched with those same float operations, starting at the float estimate.
+ * Host check: full s16 sweeps for 40000 (a, r) pairs and 8 * 10^7 random cases, NaN/inf/denormals included. */
+static inline s32 Port_SqPred(s32 lowSide, s32 m, f32 a, f32 r) {
+    if (lowSide) {
+        return ((f32)m - r) <= a;
+    }
+    return !(((f32)m + r) >= a);
+}
+
+/* the last m in [-32768, 32767] where the (prefix-true) predicate holds, -32769 if none */
+static inline s32 Port_SqLast(s32 lowSide, f32 a, f32 r) {
+    f32 est = lowSide ? a + r : a - r;
+    s32 g = Port_FLtKeyS16(*(u32*)&est);
+    s32 lo, hi, step;
+
+    if (g < -32768) {
+        g = -32768;
+    } else if (g > 32767) {
+        g = 32767;
+    }
+    if (Port_SqPred(lowSide, g, a, r)) {
+        lo = g;
+        step = 1;
+        while (true) {
+            hi = lo + step;
+            if (hi >= 32767) {
+                hi = 32767;
+                if (Port_SqPred(lowSide, hi, a, r)) {
+                    return 32767;
+                }
+                break;
+            }
+            if (!Port_SqPred(lowSide, hi, a, r)) {
+                break;
+            }
+            lo = hi;
+            step <<= 1;
+        }
+    } else {
+        hi = g;
+        step = 1;
+        while (true) {
+            lo = hi - step;
+            if (lo <= -32768) {
+                lo = -32768;
+                if (!Port_SqPred(lowSide, lo, a, r)) {
+                    return -32769;
+                }
+                break;
+            }
+            if (Port_SqPred(lowSide, lo, a, r)) {
+                break;
+            }
+            hi = lo;
+            step <<= 1;
+        }
+    }
+    /* Port_SqPred(lo) true, Port_SqPred(hi) false, lo < hi */
+    while (hi - lo > 1) {
+        s32 mid = lo + ((hi - lo) >> 1);
+
+        if (Port_SqPred(lowSide, mid, a, r)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
 #endif

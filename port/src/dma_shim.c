@@ -322,9 +322,22 @@ s32 DmaMgr_AudioDmaHandler(OSPiHandle* pihandle, OSIoMesg* mb, s32 direction) {
  * shim (ultra_shims2.c) for any DMA in the [0x08000000, 0x08008000) window —
  * that shim is the only place that still has the read/write `direction`. */
 #ifdef __DSI__
-#define SRAM_FILE      "sd:/oot/save.bin"
-#define SRAM_TMP       "sd:/oot/save.tmp"
-#define SRAM_BAK       "sd:/oot/save.bak"
+/* PORT (2026-12-22): the SD card is sd: on a DSi and fat: on a flashcard (DLDI). Nothing else creates the oot folder
+ * (the asset image rides inside the .nds): without it every save was lost, with only a line in the log. */
+extern int mkdir();
+static const char* const sSramPaths[2][4] = {
+    { "sd:/oot", "sd:/oot/save.bin", "sd:/oot/save.tmp", "sd:/oot/save.bak" },
+    { "fat:/oot", "fat:/oot/save.bin", "fat:/oot/save.tmp", "fat:/oot/save.bak" },
+};
+static int sSramDev; /* the card in use: where the save was found, or the first that can be written */
+static void SramMakeDir(void) {
+    extern int FindDevice(const char* name);
+    /* (mkdir on a device that is not mounted reads a NULL device entry) */
+    if (FindDevice(sSramPaths[sSramDev][0]) >= 0) mkdir(sSramPaths[sSramDev][0], 0777);
+}
+#define SRAM_FILE sSramPaths[sSramDev][1]
+#define SRAM_TMP  sSramPaths[sSramDev][2]
+#define SRAM_BAK  sSramPaths[sSramDev][3]
 #else
 #define SRAM_FILE      "sdmc:/3ds/oot/save.bin"
 #define SRAM_TMP       "sdmc:/3ds/oot/save.tmp"
@@ -340,6 +353,14 @@ static void SramLoad(void) {
     if (f == NULL) {
         f = fopen(SRAM_BAK, "rb"); /* a save interrupted between the two renames below */
     }
+#ifdef __DSI__
+    if (f == NULL) {
+        sSramDev = 1;
+        f = fopen(SRAM_FILE, "rb");
+        if (f == NULL) f = fopen(SRAM_BAK, "rb");
+        if (f == NULL) sSramDev = 0;
+    }
+#endif
     if (f != NULL) { fread(sSram, 1, PORT_SRAM_SIZE, f); fclose(f); }
     /* no file -> a fresh cartridge: SRAM reads 0xFF (as ares' blank SRAM). PORT (2026-09-28): it was zeroed,
      * and an all-zero slot passes the game's checksum (0 == 0), so file select loaded empty "valid" saves
@@ -356,6 +377,18 @@ static void SramFlush(void) {
     u64 t0 = svcGetSystemTick();
     void* f = fopen(SRAM_TMP, "wb");
     u32 n;
+#ifdef __DSI__
+    if (f == NULL) {
+        SramMakeDir();
+        f = fopen(SRAM_TMP, "wb");
+    }
+    if (f == NULL) {
+        sSramDev ^= 1;
+        SramMakeDir();
+        f = fopen(SRAM_TMP, "wb");
+        if (f == NULL) sSramDev ^= 1;
+    }
+#endif
     if (f == NULL) {
         PortDbgX("[save] FAILED to create save.tmp", 0);
         return;

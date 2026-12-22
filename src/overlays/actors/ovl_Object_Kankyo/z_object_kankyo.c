@@ -253,6 +253,12 @@ void ObjectKankyo_Fairies(ObjectKankyo* this, PlayState* play) {
     }
 
     for (i = 0; i < play->envCtx.precipitation[PRECIP_SNOW_MAX]; i++) {
+#ifdef __DSI__
+        /* DSi: the view does not change in the loop: its direction and the center of the volume once */
+        if (i != 0) {
+            goto viewDone;
+        }
+#endif
         // spawn in front of the camera
         dx = play->view.at.x - play->view.eye.x;
         dy = play->view.at.y - play->view.eye.y;
@@ -266,6 +272,12 @@ void ObjectKankyo_Fairies(ObjectKankyo* this, PlayState* play) {
         viewForwardsX = viewForwards.x;
         viewForwardsY = viewForwards.y;
         viewForwardsZ = viewForwards.z;
+#ifdef __DSI__
+        baseX = play->view.eye.x + viewForwards.x * 80.0f;
+        baseY = play->view.eye.y + viewForwards.y * 80.0f;
+        baseZ = play->view.eye.z + viewForwards.z * 80.0f;
+    viewDone:
+#endif
 
         switch (this->effects[i].state) {
             case 0: // init
@@ -290,9 +302,11 @@ void ObjectKankyo_Fairies(ObjectKankyo* this, PlayState* play) {
             case 1: // blinking fairies / inactive fairy trails
             case 2: // fairy trails
                 this->effects[i].alphaTimer++;
+#ifndef __DSI__
                 baseX = play->view.eye.x + viewForwards.x * 80.0f;
                 baseY = play->view.eye.y + viewForwards.y * 80.0f;
                 baseZ = play->view.eye.z + viewForwards.z * 80.0f;
+#endif
 
                 this->effects[i].prevPos.x = this->effects[i].pos.x;
                 this->effects[i].prevPos.y = this->effects[i].pos.y;

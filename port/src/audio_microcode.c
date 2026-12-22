@@ -178,7 +178,7 @@ static inline __attribute__((always_inline)) s32 sat16(s32 v) {
 #define SMULWB(a, b) ({ s32 r_; __asm__("smulwb %0, %1, %2" : "=r"(r_) : "r"(a), "r"(b)); r_; })
 #endif
 
-#ifdef __DSI__
+#if defined(__DSI__) && !defined(AUDIO_HW) /* AUDIO_HW: no mixing commands, ITCM is left to other code */
 /* PORT PERF (DSi): the per-sample kernels run from ITCM (no wait states): from main RAM they missed the 8 KiB
  * instruction cache on every command, the game and renderer code evicting them between audio tasks (audio
  * 14.1 -> 10.8 ms per game frame, Kokiri bench 3253 -> 3148 vbl) */

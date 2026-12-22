@@ -58,6 +58,71 @@ void SkinMatrix_Vec3fMtxFMultXYZ(MtxF* mf, Vec3f* src, Vec3f* dest) {
     dest->z = mw + ((src->x * mx) + (src->y * my) + (src->z * mz));
 }
 
+#ifdef __DSI__
+#define SKIN_BITS(f) (*(u32*)&(f))
+#define SKIN_ZERO(f) ((SKIN_BITS(f) << 1) == 0)
+#define SKIN_FINITE(f) ((SKIN_BITS(f) & 0x7F800000) != 0x7F800000)
+
+static f32 SkinMatrix_RowCol(const f32* r, const f32* c) {
+    return (r[0] * c[0]) + (r[1] * c[1]) + (r[2] * c[2]) + (r[3] * c[3]);
+}
+
+/* DSi: the product of two affine matrices (bottom row +0 +0 +0 1, finite elements) with the bits of the full one: a term
+ * of +-0 changes a sum only if the sum is zero (its sign), so a zero result is computed again in full. The terms of A's
+ * linear part are skipped the same way if it is diagonal (a translation and a scale). Returns false if not affine. */
+static s32 SkinMatrix_MultAffine(MtxF* mfA, MtxF* mfB, MtxF* dest) {
+    f32* a = &mfA->xx; /* columns: a[row + 4 * column] */
+    f32* b = &mfB->xx;
+    f32* d = &dest->xx;
+    f32 r[4];
+    f32 v;
+    s32 diag;
+    s32 row;
+    s32 col;
+
+    if (((SKIN_BITS(a[3]) | SKIN_BITS(a[7]) | SKIN_BITS(a[11]) | SKIN_BITS(b[3]) | SKIN_BITS(b[7]) |
+          SKIN_BITS(b[11])) != 0) ||
+        SKIN_BITS(a[15]) != 0x3F800000 || SKIN_BITS(b[15]) != 0x3F800000 || dest == mfB) {
+        return false;
+    }
+    for (col = 0; col < 16; col++) {
+        if (!SKIN_FINITE(a[col]) || !SKIN_FINITE(b[col])) {
+            return false;
+        }
+    }
+    diag = ((SKIN_BITS(a[1]) | SKIN_BITS(a[2]) | SKIN_BITS(a[4]) | SKIN_BITS(a[6]) | SKIN_BITS(a[8]) |
+             SKIN_BITS(a[9]))
+            << 1) == 0;
+
+    for (row = 0; row < 3; row++) {
+        r[0] = a[row];
+        r[1] = a[row + 4];
+        r[2] = a[row + 8];
+        r[3] = a[row + 12];
+        for (col = 0; col < 12; col += 4) {
+            if (diag) {
+                v = r[row] * b[col + row];
+            } else {
+                v = (r[0] * b[col]) + (r[1] * b[col + 1]) + (r[2] * b[col + 2]);
+            }
+            if (SKIN_ZERO(v)) {
+                v = SkinMatrix_RowCol(r, &b[col]);
+            }
+            d[row + col] = v;
+        }
+        if (SKIN_ZERO(b[12]) && SKIN_ZERO(b[13]) && SKIN_ZERO(b[14]) && !SKIN_ZERO(r[3])) {
+            v = r[3];
+        } else {
+            v = SkinMatrix_RowCol(r, &b[12]);
+        }
+        d[row + 12] = v;
+    }
+    d[3] = d[7] = d[11] = 0.0f;
+    d[15] = 1.0f;
+    return true;
+}
+#endif
+
 /**
  * Matrix multiplication, dest = mfA * mfB.
  * mfB and dest should not be the same matrix.
@@ -73,6 +138,12 @@ void SkinMatrix_MtxFMtxFMult(MtxF* mfA, MtxF* mfB, MtxF* dest) {
     f32 rz = mfA->xz;
     f32 rw = mfA->xw;
     //--------
+
+#ifdef __DSI__
+    if (SkinMatrix_MultAffine(mfA, mfB, dest)) {
+        return;
+    }
+#endif
 
     cx = mfB->xx;
     cy = mfB->yx;

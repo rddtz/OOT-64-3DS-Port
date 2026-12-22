@@ -76,6 +76,15 @@ void BgCheck_ResetPolyCheckTbl(SSNodeList* nodeList, s32 numPolys);
 // raycast down groundChk flag. When enabled, search range is limited to floors and walls with a normal.y >= 0
 #define BGCHECK_GROUND_CHECK_ON (1 << 0)
 
+#ifdef __DSI__
+/* DSi: one above the highest bg actor slot taken since DynaPoly_Alloc: the loops over the slots in use end here (there
+ * are 50 slots and a few actors, and every actor's update walks them) */
+static s32 sDynaBgActorEnd;
+#define DYNA_BG_ACTOR_END sDynaBgActorEnd
+#else
+#define DYNA_BG_ACTOR_END BG_ACTOR_MAX
+#endif
+
 s32 D_80119D90[WALL_TYPE_MAX] = {
     0,                         // WALL_TYPE_0
     WALL_FLAG_0,               // WALL_TYPE_1
@@ -3095,6 +3104,9 @@ void DynaPoly_Init(PlayState* play, DynaCollisionContext* dyna) {
 void DynaPoly_Alloc(PlayState* play, DynaCollisionContext* dyna) {
     s32 i;
 
+#ifdef __DSI__
+    sDynaBgActorEnd = 0;
+#endif
     for (i = 0; i < BG_ACTOR_MAX; i++) {
         BgActor_Initialize(play, &dyna->bgActors[i]);
         dyna->bgActorFlags[i] = 0;
@@ -3121,6 +3133,11 @@ s32 DynaPoly_SetBgActor(PlayState* play, DynaCollisionContext* dyna, Actor* acto
         if (!(dyna->bgActorFlags[bgId] & BGACTOR_IN_USE)) {
             dyna->bgActorFlags[bgId] |= BGACTOR_IN_USE;
             foundSlot = true;
+#ifdef __DSI__
+            if (sDynaBgActorEnd <= bgId) {
+                sDynaBgActorEnd = bgId + 1;
+            }
+#endif
             break;
         }
     }
@@ -3426,7 +3443,7 @@ void DynaPoly_UnsetAllInteractFlags(PlayState* play, DynaCollisionContext* dyna,
     DynaPolyActor* dynaActor;
     s32 i;
 
-    for (i = 0; i < BG_ACTOR_MAX; i++) {
+    for (i = 0; i < DYNA_BG_ACTOR_END; i++) {
         if (dyna->bgActorFlags[i] & BGACTOR_IN_USE) {
             dynaActor = DynaPoly_GetActor(&play->colCtx, i);
             if (dynaActor != NULL && &dynaActor->actor == actor) {
@@ -3481,7 +3498,7 @@ void DynaPoly_UpdateContext(PlayState* play, DynaCollisionContext* dyna) {
     }
     vtxStartIndex = 0;
     polyStartIndex = 0;
-    for (i = 0; i < BG_ACTOR_MAX; i++) {
+    for (i = 0; i < DYNA_BG_ACTOR_END; i++) {
         if (dyna->bgActorFlags[i] & BGACTOR_IN_USE) {
             DynaPoly_AddBgActorToLookup(play, dyna, i, &vtxStartIndex, &polyStartIndex);
         }
@@ -3495,7 +3512,7 @@ void DynaPoly_UpdateContext(PlayState* play, DynaCollisionContext* dyna) {
 void DynaPoly_UpdateBgActorTransforms(PlayState* play, DynaCollisionContext* dyna) {
     s32 i;
 
-    for (i = 0; i < BG_ACTOR_MAX; i++) {
+    for (i = 0; i < DYNA_BG_ACTOR_END; i++) {
         if (dyna->bgActorFlags[i] & BGACTOR_IN_USE) {
             DynaPoly_SetBgActorPrevTransform(play, &dyna->bgActors[i]);
         }
@@ -3588,7 +3605,7 @@ f32 BgCheck_RaycastDownDyna(DynaRaycastDown* dynaRaycastDown) {
     result = BGCHECK_Y_MIN;
     *dynaRaycastDown->bgId = BGCHECK_SCENE;
 
-    for (i = 0; i < BG_ACTOR_MAX; i++) {
+    for (i = 0; i < DYNA_BG_ACTOR_END; i++) {
         if (!(dynaRaycastDown->colCtx->dyna.bgActorFlags[i] & BGACTOR_IN_USE)) {
             continue;
         }
@@ -3931,7 +3948,7 @@ s32 BgCheck_SphVsDynaWall(CollisionContext* colCtx, u16 xpFlags, f32* outX, f32*
     result = false;
     resultPos = *pos;
 
-    for (i = 0; i < BG_ACTOR_MAX; i++) {
+    for (i = 0; i < DYNA_BG_ACTOR_END; i++) {
         if (!(colCtx->dyna.bgActorFlags[i] & BGACTOR_IN_USE)) {
             continue;
         }
@@ -4050,7 +4067,7 @@ s32 BgCheck_CheckDynaCeiling(CollisionContext* colCtx, u16 xpFlags, f32* outY, V
 
     resultY = tempY;
 
-    for (i = 0; i < BG_ACTOR_MAX; i++) {
+    for (i = 0; i < DYNA_BG_ACTOR_END; i++) {
         if (!(colCtx->dyna.bgActorFlags[i] & BGACTOR_IN_USE)) {
             continue;
         }
@@ -4185,7 +4202,7 @@ s32 BgCheck_CheckLineAgainstDyna(CollisionContext* colCtx, u16 xpFlags, Vec3f* p
     f32 ay;
     f32 by;
 
-    for (i = 0; i < BG_ACTOR_MAX; i++) {
+    for (i = 0; i < DYNA_BG_ACTOR_END; i++) {
         if (colCtx->dyna.bgActorFlags[i] & BGACTOR_IN_USE) {
             if (actor != colCtx->dyna.bgActors[i].actor) {
                 ay = posA->y;
@@ -4289,7 +4306,7 @@ s32 BgCheck_SphVsFirstDynaPoly(CollisionContext* colCtx, u16 xpFlags, CollisionP
     s32 i = 0;
     Sphere16 testSphere;
 
-    for (i = 0; i < BG_ACTOR_MAX; i++) {
+    for (i = 0; i < DYNA_BG_ACTOR_END; i++) {
         if (!(colCtx->dyna.bgActorFlags[i] & BGACTOR_IN_USE)) {
             continue;
         }

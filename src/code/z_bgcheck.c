@@ -835,14 +835,106 @@ s32 BgCheck_ComputeWallDisplacement(CollisionContext* colCtx, CollisionPoly* pol
     return false;
 }
 
+#ifdef __DSI__
+/* DSi: memos of the queries against the scene's static collision, by the bits of every input. The static polys, their
+ * vertices and the lookup lists do not change between two BgCheck_Allocate calls (which clear the memos), so the same
+ * input gives the same output; an actor or a camera that stands still asks the same questions every frame. */
+#define BGCHECK_F32_BITS(f) (*(u32*)&(f))
+#define BGCHECK_MEMO_BITS 7
+#define BGCHECK_MEMO_SIZE (1 << BGCHECK_MEMO_BITS)
+#define BGCHECK_MEMO_HASH(x, y, z, w) \
+    ((((x) * 0x9E3779B1u) ^ ((y) * 0x85EBCA6Bu) ^ ((z) * 0xC2B2AE35u) ^ ((w) * 0x27D4EB2Fu)) >> (32 - BGCHECK_MEMO_BITS))
+
+typedef struct BgCheckRayMemo {
+    /* 0x00 */ u32 x, y, z;
+    /* 0x0C */ u32 chkDist;
+    /* 0x10 */ u32 flags; // xpFlags | downChkFlags << 16 | 1 << 31 (a zeroed entry never matches)
+    /* 0x14 */ f32 yIntersect;
+    /* 0x18 */ CollisionPoly* poly;
+} BgCheckRayMemo;
+
+typedef struct BgCheckWallMemo {
+    /* 0x00 */ u32 x, y, z;
+    /* 0x0C */ u32 radius;
+    /* 0x10 */ StaticLookup* lookup; // NULL: empty
+    /* 0x14 */ u32 xpFlags;
+    /* 0x18 */ f32 outX, outZ;
+    /* 0x20 */ CollisionPoly* poly;
+    /* 0x24 */ s32 result;
+} BgCheckWallMemo;
+
+typedef struct BgCheckLineMemo {
+    /* 0x00 */ u32 a[3], b[3];
+    /* 0x18 */ u32 chkDist;
+    /* 0x1C */ u32 xpFlags;  // xpFlags1 | xpFlags2 << 16
+    /* 0x20 */ u32 bccFlags; // | 1 << 31 (a zeroed entry never matches)
+    /* 0x24 */ s32 result;   // -1: outside the static bounding box
+    /* 0x28 */ Vec3f posResult;
+    /* 0x34 */ Vec3f posB;
+    /* 0x40 */ CollisionPoly* poly;
+    /* 0x44 */ f32 distSq;
+} BgCheckLineMemo;
+
+static BgCheckRayMemo sBgCheckRayMemo[BGCHECK_MEMO_SIZE];
+static BgCheckWallMemo sBgCheckWallMemo[BGCHECK_MEMO_SIZE];
+static BgCheckLineMemo sBgCheckLineMemo[BGCHECK_MEMO_SIZE];
+
+static void BgCheck_ClearMemos(void) {
+    bzero(sBgCheckRayMemo, sizeof(sBgCheckRayMemo));
+    bzero(sBgCheckWallMemo, sizeof(sBgCheckWallMemo));
+    bzero(sBgCheckLineMemo, sizeof(sBgCheckLineMemo));
+}
+
+static s32 BgCheck_SphVsStaticWallCompute(StaticLookup* lookup, CollisionContext* colCtx, u16 xpFlags, f32* outX,
+                                          f32* outZ, Vec3f* pos, f32 radius, CollisionPoly** outPoly);
+
+s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 xpFlags, f32* outX, f32* outZ,
+                            Vec3f* pos, f32 radius, CollisionPoly** outPoly) {
+    BgCheckWallMemo* m;
+    u32 x, y, z, r;
+
+    if (lookup->wall.head == SS_NULL) {
+        return false;
+    }
+    if (*outPoly != NULL) { /* a dyna wall found before: its surface type is an input too */
+        return BgCheck_SphVsStaticWallCompute(lookup, colCtx, xpFlags, outX, outZ, pos, radius, outPoly);
+    }
+    x = BGCHECK_F32_BITS(pos->x);
+    y = BGCHECK_F32_BITS(pos->y);
+    z = BGCHECK_F32_BITS(pos->z);
+    r = BGCHECK_F32_BITS(radius);
+    m = &sBgCheckWallMemo[BGCHECK_MEMO_HASH(x, y, z, r)];
+    if (m->x != x || m->z != z || m->y != y || m->radius != r || m->lookup != lookup || m->xpFlags != xpFlags) {
+        m->lookup = NULL;
+        m->result = BgCheck_SphVsStaticWallCompute(lookup, colCtx, xpFlags, &m->outX, &m->outZ, pos, radius, outPoly);
+        m->x = x;
+        m->y = y;
+        m->z = z;
+        m->radius = r;
+        m->xpFlags = xpFlags;
+        m->poly = *outPoly;
+        m->lookup = lookup;
+    }
+    *outX = m->outX;
+    *outZ = m->outZ;
+    *outPoly = m->poly;
+    return m->result;
+}
+#endif
+
 /**
  * Performs collision detection on static poly walls within `lookup` on sphere `pos`, `radius`
  * returns true if a collision was detected
  * `outX` `outZ` return the displaced x,z coordinates,
  * `outPoly` returns the pointer to the nearest poly collided with, or NULL
  */
+#ifdef __DSI__
+static s32 BgCheck_SphVsStaticWallCompute(StaticLookup* lookup, CollisionContext* colCtx, u16 xpFlags, f32* outX,
+                                          f32* outZ, Vec3f* pos, f32 radius, CollisionPoly** outPoly) {
+#else
 s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 xpFlags, f32* outX, f32* outZ,
                             Vec3f* pos, f32 radius, CollisionPoly** outPoly) {
+#endif
     Vec3f resultPos;
     f32 zTemp;
     f32 xTemp;
@@ -1767,6 +1859,9 @@ void BgCheck_Allocate(CollisionContext* colCtx, PlayState* play, CollisionHeader
 
     colCtx->colHeader = colHeader;
     customNodeListMax = -1;
+#ifdef __DSI__
+    BgCheck_ClearMemos();
+#endif
 
     PRINTF(T("/*---------------- BGCheck バッファーメモリサイズ -------------*/\n",
              "/*---------------- BGCheck Buffer Memory Size -------------*/\n"));
@@ -1924,12 +2019,30 @@ f32 BgCheck_RaycastDownImpl(PlayState* play, CollisionContext* colCtx, u16 xpFla
     StaticLookup* lookup;
     DynaRaycastDown dynaRaycastDown;
     f32 yIntersect;
+#ifdef __DSI__
+    BgCheckRayMemo* memo;
+    u32 memoX, memoY, memoZ, memoDist, memoFlags;
+#endif
 
     *outBgId = BGCHECK_SCENE;
     *outPoly = NULL;
     lookupTbl = colCtx->lookupTbl;
     yIntersect = BGCHECK_Y_MIN;
     checkPos = *pos;
+#ifdef __DSI__
+    memoX = BGCHECK_F32_BITS(pos->x);
+    memoY = BGCHECK_F32_BITS(pos->y);
+    memoZ = BGCHECK_F32_BITS(pos->z);
+    memoDist = BGCHECK_F32_BITS(chkDist);
+    memoFlags = xpFlags | (downChkFlags << 16) | 0x80000000u;
+    memo = &sBgCheckRayMemo[BGCHECK_MEMO_HASH(memoX, memoY, memoZ, memoFlags)];
+    if (memo->x == memoX && memo->z == memoZ && memo->y == memoY && memo->flags == memoFlags &&
+        memo->chkDist == memoDist) {
+        yIntersect = memo->yIntersect;
+        *outPoly = memo->poly;
+        goto staticDone;
+    }
+#endif
 
     while (true) {
         if (checkPos.y < colCtx->minBounds.y) {
@@ -1956,6 +2069,16 @@ f32 BgCheck_RaycastDownImpl(PlayState* play, CollisionContext* colCtx, u16 xpFla
         }
         checkPos.y -= colCtx->subdivLength.y;
     }
+#ifdef __DSI__
+    memo->x = memoX;
+    memo->y = memoY;
+    memo->z = memoZ;
+    memo->chkDist = memoDist;
+    memo->flags = memoFlags;
+    memo->yIntersect = yIntersect;
+    memo->poly = *outPoly;
+staticDone:
+#endif
 
     dynaRaycastDown.play = play;
     dynaRaycastDown.colCtx = colCtx;
@@ -2452,6 +2575,13 @@ s32 BgCheck_CheckLineImpl(CollisionContext* colCtx, u16 xpFlags1, u16 xpFlags2, 
     Vec3f posBTemp = *posB;
     Vec3f sectorMin;
     Vec3f sectorMax;
+#ifdef __DSI__
+    BgCheckLineMemo* memo;
+    u32* ka = (u32*)posA;
+    u32 kb[3];
+    u32 memoDist = BGCHECK_F32_BITS(chkDist);
+    u32 memoFlags = xpFlags1 | ((u32)xpFlags2 << 16);
+#endif
 
     *outBgId = BGCHECK_SCENE;
 
@@ -2466,6 +2596,35 @@ s32 BgCheck_CheckLineImpl(CollisionContext* colCtx, u16 xpFlags1, u16 xpFlags2, 
     }
 #endif
 
+#ifdef __DSI__
+    kb[0] = BGCHECK_F32_BITS(posBTemp.x);
+    kb[1] = BGCHECK_F32_BITS(posBTemp.y);
+    kb[2] = BGCHECK_F32_BITS(posBTemp.z);
+    memo = &sBgCheckLineMemo[BGCHECK_MEMO_HASH(ka[0] ^ (kb[0] >> 3), ka[1] ^ (kb[1] >> 3), ka[2] ^ (kb[2] >> 3),
+                                               bccFlags)];
+    if (memo->a[0] == ka[0] && memo->b[0] == kb[0] && memo->a[2] == ka[2] && memo->b[2] == kb[2] &&
+        memo->a[1] == ka[1] && memo->b[1] == kb[1] && memo->bccFlags == (bccFlags | 0x80000000u) &&
+        memo->xpFlags == memoFlags && memo->chkDist == memoDist && posResult != posA) {
+        *posResult = memo->posResult;
+        *outPoly = memo->poly;
+        if (memo->result < 0) {
+            return false;
+        }
+        posBTemp = memo->posB;
+        distSq = memo->distSq;
+        result = memo->result;
+        goto staticDone;
+    }
+    memo->a[0] = ka[0];
+    memo->a[1] = ka[1];
+    memo->a[2] = ka[2];
+    memo->b[0] = kb[0];
+    memo->b[1] = kb[1];
+    memo->b[2] = kb[2];
+    memo->chkDist = memoDist;
+    memo->xpFlags = memoFlags;
+    memo->bccFlags = (posResult != posA) ? (bccFlags | 0x80000000u) : 0; /* no memo of a call that overwrites posA */
+#endif
     BgCheck_ResetPolyCheckTbl(&colCtx->polyNodes, colCtx->colHeader->numPolygons);
     BgCheck_GetStaticLookupIndicesFromPos(colCtx, posA, (Vec3i*)&subdivMin);
     BgCheck_GetStaticLookupIndicesFromPos(colCtx, &posBTemp, (Vec3i*)&subdivMax);
@@ -2525,6 +2684,11 @@ s32 BgCheck_CheckLineImpl(CollisionContext* colCtx, u16 xpFlags1, u16 xpFlags2, 
             sectorMax.z += colCtx->subdivLength.z;
         }
     } else if (!BgCheck_PosInStaticBoundingBox(colCtx, posA)) {
+#ifdef __DSI__
+        memo->result = -1;
+        memo->posResult = *posResult;
+        memo->poly = NULL;
+#endif
         return false;
     } else {
         result =
@@ -2534,6 +2698,14 @@ s32 BgCheck_CheckLineImpl(CollisionContext* colCtx, u16 xpFlags1, u16 xpFlags2, 
             distSq = Math3D_Vec3fDistSq(posResult, posA);
         }
     }
+#ifdef __DSI__
+    memo->result = result;
+    memo->posResult = *posResult;
+    memo->posB = posBTemp;
+    memo->poly = *outPoly;
+    memo->distSq = distSq;
+staticDone:
+#endif
     if ((bccFlags & BGCHECK_CHECK_DYNA) &&
         BgCheck_CheckLineAgainstDyna(colCtx, xpFlags1, posA, &posBTemp, posResult, outPoly, &distSq, outBgId, actor,
                                      chkDist, bccFlags)) {

@@ -34,6 +34,24 @@ void Matrix_Init(GameState* gameState) {
     sMatrixStack = sCurrentMatrix;
 }
 
+#ifdef __DSI__
+/* DSi: a rotation of two elements of the bottom row (temp1 * cos + temp2 * sin, temp2 * cos - temp1 * sin) if both are
+ * +-0: zeros with these signs. Returns false if the elements are not zero or sin/cos not finite. */
+static s32 Matrix_RotateZeros(f32* e1, f32* e2, f32 sin, f32 cos) {
+    u32 a = *(u32*)e1;
+    u32 b = *(u32*)e2;
+    u32 s = *(u32*)&sin;
+    u32 c = *(u32*)&cos;
+
+    if (((a | b) << 1) != 0 || (s & 0x7F800000) == 0x7F800000 || (c & 0x7F800000) == 0x7F800000) {
+        return false;
+    }
+    *(u32*)e1 = (a ^ c) & (b ^ s) & 0x80000000;  /* -0 only from -0 + -0 */
+    *(u32*)e2 = (b ^ c) & ~(a ^ s) & 0x80000000; /* -0 only from -0 - +0 */
+    return true;
+}
+#endif
+
 void Matrix_Push(void) {
     Matrix_MtxFCopy(sCurrentMatrix + 1, sCurrentMatrix);
     sCurrentMatrix++;
@@ -102,6 +120,25 @@ void Matrix_Scale(f32 x, f32 y, f32 z, u8 mode) {
         cmf->xz *= z;
         cmf->yz *= z;
         cmf->zz *= z;
+#ifdef __DSI__
+        {
+            u32* wx = (u32*)&cmf->wx;
+            u32* wy = (u32*)&cmf->wy;
+            u32* wz = (u32*)&cmf->wz;
+            u32 bx = *(u32*)&x;
+            u32 by = *(u32*)&y;
+            u32 bz = *(u32*)&z;
+
+            /* +-0 times a finite number: a zero with the sign of the product */
+            if (((*wx | *wy | *wz) << 1) == 0 && (bx & 0x7F800000) != 0x7F800000 &&
+                (by & 0x7F800000) != 0x7F800000 && (bz & 0x7F800000) != 0x7F800000) {
+                *wx ^= bx & 0x80000000;
+                *wy ^= by & 0x80000000;
+                *wz ^= bz & 0x80000000;
+                return;
+            }
+        }
+#endif
         cmf->wx *= x;
         cmf->wy *= y;
         cmf->wz *= z;
@@ -139,6 +176,11 @@ void Matrix_RotateX(f32 x, u8 mode) {
             cmf->zy = temp1 * cos + temp2 * sin;
             cmf->zz = temp2 * cos - temp1 * sin;
 
+#ifdef __DSI__
+            if (Matrix_RotateZeros(&cmf->wy, &cmf->wz, sin, cos)) {
+                return;
+            }
+#endif
             temp1 = cmf->wy;
             temp2 = cmf->wz;
             cmf->wy = temp1 * cos + temp2 * sin;
@@ -267,6 +309,11 @@ void Matrix_RotateZ(f32 z, u8 mode) {
             cmf->zx = temp1 * cos + temp2 * sin;
             cmf->zy = temp2 * cos - temp1 * sin;
 
+#ifdef __DSI__
+            if (Matrix_RotateZeros(&cmf->wx, &cmf->wy, sin, cos)) {
+                return;
+            }
+#endif
             temp1 = cmf->wx;
             temp2 = cmf->wy;
             cmf->wx = temp1 * cos + temp2 * sin;

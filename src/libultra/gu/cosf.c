@@ -51,7 +51,11 @@ static const fu zero = { 0x00000000 };
  * @param angle radians
  * @return cos(angle)
  */
+#ifdef __DSI__
+static f32 Port_CosfCompute(f32 angle) {
+#else
 f32 cosf(f32 angle) {
+#endif
     f32 absx;
     f64 dx;
     f64 xSq;
@@ -110,3 +114,24 @@ f32 cosf(f32 angle) {
 
     return zero.f;
 }
+
+#ifdef __DSI__
+/* DSi: memo of the last results by input bits: a draw function rotates many particles by the same angle, and a prop
+ * that stands still by the same angles every frame. Game thread only. Entry 0 starts with a key that belongs to
+ * another entry, so the zeroed table never matches. */
+static struct {
+    u32 key;
+    f32 val;
+} sCosfMemo[256] = { { 1, 0.0f } };
+
+f32 cosf(f32 angle) {
+    u32 b = *(u32*)&angle;
+    u32 i = (b * 0x9E3779B1u) >> 24;
+
+    if (sCosfMemo[i].key != b) {
+        sCosfMemo[i].val = Port_CosfCompute(angle);
+        sCosfMemo[i].key = b;
+    }
+    return sCosfMemo[i].val;
+}
+#endif

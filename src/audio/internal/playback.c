@@ -131,6 +131,10 @@ void Audio_NoteSetResamplingRate(NoteSampleState* sampleState, f32 resamplingRat
         }
     }
     sampleState->resamplingRateFixedPoint = (s32)(resamplingRate * 32768.0f);
+#ifdef AUDIO_HW
+    // the N64's limit, 3.99996 times its 32 kHz output rate
+    NOTE_HW_FREQ(sampleState) = CLAMP_MAX(resamplingRateInput, 3.99996f * gAudioCtx.audioBufferParameters.resampleRate);
+#endif
 }
 
 /**

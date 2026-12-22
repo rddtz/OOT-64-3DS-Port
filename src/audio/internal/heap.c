@@ -990,7 +990,7 @@ void AudioHeap_Init(void) {
     gAudioCtx.sampleDmaBufSize2 = spec->sampleDmaBufSize2;
 
     gAudioCtx.numNotes = spec->numNotes;
-#ifdef __DSI__
+#if defined(__DSI__) && !defined(AUDIO_HW)
     // DSi: the ARM9 mixes every voice in software; 16 voices keep the mixer within the frame budget
     if (gAudioCtx.numNotes > 16) {
         gAudioCtx.numNotes = 16;
@@ -1085,7 +1085,7 @@ void AudioHeap_Init(void) {
     }
 
     gAudioCtx.numSynthesisReverbs = spec->numReverbs;
-#ifdef DSI_NO_REVERB
+#if defined(DSI_NO_REVERB) || defined(AUDIO_HW) // the hardware channels have no reverb
     gAudioCtx.numSynthesisReverbs = 0;
 #endif
     for (i = 0; i < gAudioCtx.numSynthesisReverbs; i++) {

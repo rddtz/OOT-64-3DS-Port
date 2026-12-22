@@ -632,6 +632,11 @@ typedef struct NoteSampleState {
     /* 0x18 */ char pad_18[0x8];
 } NoteSampleState; // size = 0x20
 
+#ifdef AUDIO_HW
+/* DSi hardware channels: the wanted resampling rate, before Audio_NoteSetResamplingRate fits it to the mixer */
+#define NOTE_HW_FREQ(sampleState) (*(f32*)(sampleState)->pad_18)
+#endif
+
 // JAudio: "channel"
 typedef struct Note {
     /* 0x00 */ AudioListItem listItem;

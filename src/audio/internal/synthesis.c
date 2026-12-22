@@ -176,6 +176,17 @@ Acmd* AudioSynth_Update(Acmd* cmdStart, s32* cmdCnt, s16* aiStart, s32 aiBufLen)
         func_800DB03C(gAudioCtx.audioBufferParameters.ticksPerUpdate - i);
     }
 
+#ifdef AUDIO_HW
+    // DSi: the notes play on the DS's sound channels (dsi/src/game/dsi_audio_hw.c), nothing is mixed
+    for (i = 0; i < gAudioCtx.audioBufferParameters.ticksPerUpdate; i++) {
+        extern void DsiAudioHw_Tick(s32 updateIndex);
+
+        DsiAudioHw_Tick(i);
+    }
+    *cmdCnt = 0;
+    return cmdStart;
+#endif
+
     aiBufP = aiStart;
     gAudioCtx.curLoadedBook = NULL;
 

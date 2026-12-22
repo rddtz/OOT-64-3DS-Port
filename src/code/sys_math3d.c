@@ -1960,6 +1960,14 @@ s32 Math3D_SphVsSphOverlapCenterDist(Sphere16* sphereA, Sphere16* sphereB, f32* 
     return false;
 }
 
+#ifdef __DSI__
+/* DSi: whole-number reject in front of the float overlap tests: true only if the xz distance is above the combined
+ * radius by more than 1 on one axis, where the rounded float distance (relative error below 2^-22, radii below 2^17) is
+ * above it too. The center distance is then not written: callers read it only after a hit. */
+#define MATH3D_FAR_APART(p, q, r) \
+    (ABS((p).x - (q).x) > (r) + 1 || ABS((p).z - (q).z) > (r) + 1)
+#endif
+
 /**
  * Checks if `sph` and `cyl` are touching, output the amount of xz overlap to `overlapSize`
  */
@@ -1989,6 +1997,11 @@ s32 Math3D_SphVsCylOverlapCenterDist(Sphere16* sph, Cylinder16* cyl, f32* overla
         // either radius is 0
         return false;
     }
+#ifdef __DSI__
+    if (MATH3D_FAR_APART(sph->center, cyl->pos, sph->radius + cyl->radius)) {
+        return false;
+    }
+#endif
     sphf.center.y = sph->center.y;
     sphf.radius = sph->radius;
     cylf.pos.y = cyl->pos.y;
@@ -2034,6 +2047,11 @@ s32 Math3D_CylVsCylOverlapCenterDist(Cylinder16* ca, Cylinder16* cb, f32* overla
     static Cylinderf caf;
     static Cylinderf cbf;
 
+#ifdef __DSI__
+    if (MATH3D_FAR_APART(ca->pos, cb->pos, ca->radius + cb->radius)) {
+        return false;
+    }
+#endif
     Math_Vec3s_ToVec3f(&caf.pos, &ca->pos);
     caf.radius = ca->radius;
     caf.yShift = ca->yShift;

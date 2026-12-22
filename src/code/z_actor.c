@@ -1530,6 +1530,18 @@ void Actor_UpdateBgCheckInfo(PlayState* play, Actor* actor, f32 wallCheckHeight,
 
 Mtx D_8015BBA8;
 
+#ifdef __DSI__
+/* DSi: memo of guLookAtHilite by the bits of its inputs (its matrix is never read): props drawn at the same place
+ * under the same camera and light. A zeroed entry never matches: it stands for an eye on the object, which
+ * func_8002E830 moves aside. */
+typedef struct HiliteMemo {
+    /* 0x00 */ u32 key[9];
+    /* 0x24 */ LookAt lookAt;
+    /* 0x44 */ Hilite hilite;
+} HiliteMemo;
+static HiliteMemo sHiliteMemo[64];
+#endif
+
 Gfx* func_8002E830(Vec3f* object, Vec3f* eye, Vec3f* lightDir, GraphicsContext* gfxCtx, Gfx* gfx, Hilite** hilite) {
     LookAt* lookAt;
     f32 correctedEyeX;
@@ -1549,8 +1561,40 @@ Gfx* func_8002E830(Vec3f* object, Vec3f* eye, Vec3f* lightDir, GraphicsContext* 
 
     VIEW_ERROR_CHECK_EYE_POS(correctedEyeX, eye->y, eye->z);
 
+#ifdef __DSI__
+    {
+        u32 key[9];
+        HiliteMemo* m;
+        s32 i;
+
+        key[0] = *(u32*)&correctedEyeX;
+        key[1] = *(u32*)&eye->y;
+        key[2] = *(u32*)&eye->z;
+        key[3] = *(u32*)&object->x;
+        key[4] = *(u32*)&object->y;
+        key[5] = *(u32*)&object->z;
+        key[6] = *(u32*)&lightDir->x;
+        key[7] = *(u32*)&lightDir->y;
+        key[8] = *(u32*)&lightDir->z;
+        m = &sHiliteMemo[((key[3] * 0x9E3779B1u) ^ (key[4] * 0x85EBCA6Bu) ^ (key[5] * 0xC2B2AE35u) ^
+                          (key[6] * 0x27D4EB2Fu) ^ (key[8] * 0x165667B1u)) >>
+                         26];
+        for (i = 0; i < 9 && m->key[i] == key[i]; i++) {}
+        if (i < 9) {
+            guLookAtHilite(&D_8015BBA8, &m->lookAt, &m->hilite, correctedEyeX, eye->y, eye->z, object->x, object->y,
+                           object->z, 0.0f, 1.0f, 0.0f, lightDir->x, lightDir->y, lightDir->z, lightDir->x,
+                           lightDir->y, lightDir->z, 16, 16);
+            for (i = 0; i < 9; i++) {
+                m->key[i] = key[i];
+            }
+        }
+        *lookAt = m->lookAt;
+        **hilite = m->hilite;
+    }
+#else
     guLookAtHilite(&D_8015BBA8, lookAt, *hilite, correctedEyeX, eye->y, eye->z, object->x, object->y, object->z, 0.0f,
                    1.0f, 0.0f, lightDir->x, lightDir->y, lightDir->z, lightDir->x, lightDir->y, lightDir->z, 16, 16);
+#endif
 
     gSPLookAt(gfx++, lookAt);
     gDPSetHilite1Tile(gfx++, 1, *hilite, 16, 16);

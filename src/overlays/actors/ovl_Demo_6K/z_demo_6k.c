@@ -28,6 +28,10 @@
 #include "assets/objects/object_demo_6k/object_demo_6k.h"
 #include "assets/objects/object_gnd_magic/object_gnd_magic.h"
 
+#ifdef __DSI__
+extern void Port_VerticesRewritten(const void* start, u32 size);
+#endif
+
 #define FLAGS ACTOR_FLAG_UPDATE_CULLING_DISABLED
 
 void Demo6K_Init(Actor* thisx, PlayState* play);
@@ -638,6 +642,9 @@ void func_80968298(Actor* thisx, PlayState* play) {
             vertices[i].v.cn[3] = alpha;
         }
     }
+#ifdef __DSI__
+    Port_VerticesRewritten(vertices, 63 * sizeof(Vtx)); // PORT: not kept by the geometry cache
+#endif
 
     Matrix_RotateX(-M_PI / 2, MTXMODE_APPLY);
     MATRIX_FINALIZE_AND_LOAD(POLY_XLU_DISP++, play->state.gfxCtx, "../z_demo_6k.c", 1170);

@@ -19,6 +19,10 @@
 
 #include "assets/objects/object_dy_obj/object_dy_obj.h"
 
+#ifdef __DSI__
+extern void Port_VerticesRewritten(const void* start, u32 size);
+#endif
+
 #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_DRAW_CULLING_DISABLED)
 
 void EnDyExtra_Init(Actor* thisx, PlayState* play);
@@ -119,6 +123,9 @@ void EnDyExtra_Draw(Actor* thisx, PlayState* play) {
             vertices[i].v.cn[3] = unk[D_809FFC50[i]];
         }
     }
+#ifdef __DSI__
+    Port_VerticesRewritten(vertices, 27 * sizeof(Vtx)); // PORT: not kept by the geometry cache
+#endif
 
     OPEN_DISPS(gfxCtx, "../z_en_dy_extra.c", 294);
 

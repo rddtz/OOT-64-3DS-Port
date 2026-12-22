@@ -17,6 +17,10 @@
 
 #include "assets/objects/object_spot03_object/object_spot03_object.h"
 
+#ifdef __DSI__
+extern void Port_VerticesRewritten(const void* start, u32 size);
+#endif
+
 #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_DRAW_CULLING_DISABLED)
 
 void BgSpot03Taki_Init(Actor* thisx, PlayState* play);
@@ -50,6 +54,9 @@ void BgSpot03Taki_ApplyOpeningAlpha(BgSpot03Taki* this, s32 bufferIndex) {
     for (i = 0; i < 5; i++) {
         vtx[i + 10].v.cn[3] = this->openingAlpha;
     }
+#ifdef __DSI__
+    Port_VerticesRewritten(&vtx[10], 5 * sizeof(Vtx)); // PORT: not kept by the geometry cache
+#endif
 }
 
 void BgSpot03Taki_Init(Actor* thisx, PlayState* play) {

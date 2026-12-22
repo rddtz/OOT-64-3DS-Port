@@ -34,6 +34,10 @@
 #include "assets/objects/object_efc_tw/object_efc_tw.h"
 #include "assets/objects/object_gi_jewel/object_gi_jewel.h"
 
+#ifdef __DSI__
+extern void Port_VerticesRewritten(const void* start, u32 size);
+#endif
+
 #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_DRAW_CULLING_DISABLED)
 
 void DemoEffect_Init(Actor* thisx, PlayState* play2);
@@ -753,6 +757,9 @@ void DemoEffect_TimewarpShrink(f32 size) {
             vertices[i].v.cn[3] = sizes[sTimewarpVertexSizeIndices[i]];
         }
     }
+#ifdef __DSI__
+    Port_VerticesRewritten(vertices, 21 * sizeof(Vtx)); // PORT: not kept by the geometry cache
+#endif
 }
 
 /**
@@ -1940,6 +1947,9 @@ void DemoEffect_DrawTriforceSpot(Actor* thisx, PlayState* play) {
                                         1, 0, 256 - ((frames * 2) % 256) - 1, 64, 32));
             vertices[86].n.a = vertices[87].n.a = vertices[88].n.a = vertices[89].n.a = vertices[92].n.a =
                 vertices[93].n.a = vertices[94].n.a = vertices[95].n.a = (s8)this->triforceSpot.lightColumnOpacity;
+#ifdef __DSI__
+            Port_VerticesRewritten(&vertices[86], 10 * sizeof(Vtx)); // PORT: not kept by the geometry cache
+#endif
             gDPSetPrimColor(POLY_XLU_DISP++, 128, 128, 180, 255, 255, this->triforceSpot.lightColumnOpacity);
             gDPSetEnvColor(POLY_XLU_DISP++, 0, 255, 150, 255);
             gSPDisplayList(POLY_XLU_DISP++, gTriforceLightColumnDL);

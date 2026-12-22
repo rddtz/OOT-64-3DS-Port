@@ -23,6 +23,10 @@
 #include "assets/objects/object_demo_kekkai/object_demo_kekkai.h"
 #include "assets/scenes/dungeons/ganontika/ganontika_scene.h"
 
+#ifdef __DSI__
+extern void Port_VerticesRewritten(const void* start, u32 size);
+#endif
+
 #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_DRAW_CULLING_DISABLED)
 
 void DemoKekkai_Init(Actor* thisx, PlayState* play);
@@ -302,6 +306,9 @@ void DemoKekkai_DrawTrialBarrier(Actor* thisx, PlayState* play2) {
     for (i = 0; i < 102; i++) {
         energyVtx[i].v.cn[3] = alphas[alphaIndex[i]];
     }
+#ifdef __DSI__
+    Port_VerticesRewritten(energyVtx, 102 * sizeof(Vtx)); // PORT: not kept by the geometry cache
+#endif
 
     colorIndex = (this->actor.params - 1) * 6;
 

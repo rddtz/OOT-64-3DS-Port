@@ -108,9 +108,22 @@ void Lights_BindPoint(Lights* lights, LightParams* params, Vec3f* vec) {
      * below would also reject are dropped. */
     if (vec != NULL) {
         s32 r = (params->point.radius < 0 ? -params->point.radius : params->point.radius) + 2;
-        s32 dx = params->point.x - (s32)vec->x;
-        s32 dy = params->point.y - (s32)vec->y;
-        s32 dz = params->point.z - (s32)vec->z;
+        static Vec3f sVec; /* the last position and its whole part: one actor tests all lights in a row */
+        static Vec3i sVecI;
+        s32 dx;
+        s32 dy;
+        s32 dz;
+
+        if (*(u32*)&vec->x != *(u32*)&sVec.x || *(u32*)&vec->y != *(u32*)&sVec.y ||
+            *(u32*)&vec->z != *(u32*)&sVec.z) {
+            sVec = *vec;
+            sVecI.x = (s32)vec->x;
+            sVecI.y = (s32)vec->y;
+            sVecI.z = (s32)vec->z;
+        }
+        dx = params->point.x - sVecI.x;
+        dy = params->point.y - sVecI.y;
+        dz = params->point.z - sVecI.z;
 
         if (dx > r || dx < -r || dy > r || dy < -r || dz > r || dz < -r) {
             return;

@@ -811,6 +811,9 @@ void Matrix_MultVec3f(Vec3f* src, Vec3f* dest) {
 }
 
 void Matrix_MtxFCopy(MtxF* dest, MtxF* src) {
+#ifdef __DSI__
+    *dest = *src; /* the lines below copy each element twice */
+#else
     dest->xx = src->xx;
     dest->yx = src->yx;
     dest->zx = src->zx;
@@ -843,6 +846,7 @@ void Matrix_MtxFCopy(MtxF* dest, MtxF* src) {
     dest->yw = src->yw;
     dest->zw = src->zw;
     dest->ww = src->ww;
+#endif
 }
 
 void Matrix_MtxToMtxF(Mtx* src, MtxF* dest) {

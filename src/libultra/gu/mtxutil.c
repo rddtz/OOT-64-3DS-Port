@@ -6,6 +6,10 @@
 #define FTOFIX32(x) Port_FToFix32(*(u32*)&(x))
 #endif
 
+#if defined(__DSI__) && defined(AUDIO_HW)
+/* integer code: ARM, in ITCM (without AUDIO_HW the mixer's kernels take that room) */
+__attribute__((section(".itcm.mtx"), target("arm"), noinline))
+#endif
 void guMtxF2L(f32 mf[4][4], Mtx* m) {
     s32 i, j;
     s32 e1, e2;

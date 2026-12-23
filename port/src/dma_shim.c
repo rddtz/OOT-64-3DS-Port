@@ -42,9 +42,25 @@ void PortDma_Init(const char* romPath) {
 #endif
 }
 
+#ifdef DSI_SLOW /* debug: the time of each frame by cause (dsi_gfx.c) */
+extern u32 gDsiSlow[8], gDsiSlowRead[2];
+extern u32 (*rsp_prof_clock)(void);
+#define SLOW_T0 u32 slowT0 = rsp_prof_clock ? rsp_prof_clock() : 0
+#define SLOW_ADD(i) (gDsiSlow[i] += rsp_prof_clock ? rsp_prof_clock() - slowT0 : 0)
+#else
+#define SLOW_T0
+#define SLOW_ADD(i)
+#endif
+
 static void ReadRomFile(void* dst, uintptr_t vrom, u32 n) {
+    SLOW_T0;
     fseek(sRomFile, (long)vrom, SEEK_SET);
     fread(dst, 1, n, sRomFile);
+    SLOW_ADD(0);
+#ifdef DSI_SLOW
+    gDsiSlow[1]++, gDsiSlow[2] += n;
+    if (n > gDsiSlowRead[1]) gDsiSlowRead[0] = vrom, gDsiSlowRead[1] = n;
+#endif
 }
 
 #ifdef __DSI__
@@ -187,6 +203,9 @@ extern void gfx_texture_cache_invalidate_range(const void* start, u32 size);
 static void Dma_Copy_Impl(void* ram, uintptr_t vrom, u32 size);
 /* Every DMA destination may hold a cached texture (buffers are reused in place): invalidate it. */
 static void Dma_Copy(void* ram, uintptr_t vrom, u32 size) {
+#ifdef __DSI__
+    SLOW_T0;
+#endif
 #ifdef __3DS__
     if (PortDma_ReadAudio(ram, vrom, size)) {
         return;
@@ -202,6 +221,7 @@ static void Dma_Copy(void* ram, uintptr_t vrom, u32 size) {
             gfx_texture_cache_invalidate_range(ram, size);
         }
     }
+    SLOW_ADD(3);
 #else
     gfx_texture_cache_invalidate_range(ram, size);
 #endif

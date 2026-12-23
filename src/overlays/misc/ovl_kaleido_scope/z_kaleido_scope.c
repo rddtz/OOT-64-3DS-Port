@@ -1229,6 +1229,15 @@ Gfx* KaleidoScope_DrawPageSections(Gfx* gfx, Vtx* vertices, void** textures) {
     return gfx;
 }
 
+#ifdef __DSI__
+/* With the save prompt up, the page across from the current one is behind the camera (pages do not turn then). Its
+ * background is not drawn: 60 KB of textures, without which the prompt's own do not all fit in texture VRAM. */
+#define PAGE_BG_IN_VIEW(pauseCtx, page, pitch) \
+    ((pauseCtx)->state != PAUSE_STATE_SAVE_PROMPT || (pitch) != 0.0f || (page) != ((pauseCtx)->pageIndex ^ 2))
+#else
+#define PAGE_BG_IN_VIEW(pauseCtx, page, pitch) true
+#endif
+
 void KaleidoScope_DrawPages(PlayState* play, GraphicsContext* gfxCtx) {
     static s16 D_8082ACF4[][3] = {
         { 0, 0, 0 },
@@ -1362,8 +1371,10 @@ void KaleidoScope_DrawPages(PlayState* play, GraphicsContext* gfxCtx) {
 
             MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, gfxCtx, "../z_kaleido_scope_PAL.c", 1173);
 
-            POLY_OPA_DISP = KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->itemPageVtx,
-                                                          SELECT_ITEM_TEXS(gSaveContext.language));
+            if (PAGE_BG_IN_VIEW(pauseCtx, PAUSE_ITEM, pauseCtx->itemPagePitch)) {
+                POLY_OPA_DISP = KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->itemPageVtx,
+                                                              SELECT_ITEM_TEXS(gSaveContext.language));
+            }
 
             KaleidoScope_DrawItemSelect(play);
         }
@@ -1380,8 +1391,10 @@ void KaleidoScope_DrawPages(PlayState* play, GraphicsContext* gfxCtx) {
 
             MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, gfxCtx, "../z_kaleido_scope_PAL.c", 1196);
 
-            POLY_OPA_DISP = KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->equipPageVtx,
-                                                          EQUIPMENT_TEXS(gSaveContext.language));
+            if (PAGE_BG_IN_VIEW(pauseCtx, PAUSE_EQUIP, pauseCtx->equipPagePitch)) {
+                POLY_OPA_DISP = KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->equipPageVtx,
+                                                              EQUIPMENT_TEXS(gSaveContext.language));
+            }
 
             KaleidoScope_DrawEquipment(play);
         }
@@ -1399,8 +1412,10 @@ void KaleidoScope_DrawPages(PlayState* play, GraphicsContext* gfxCtx) {
 
             MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, gfxCtx, "../z_kaleido_scope_PAL.c", 1220);
 
-            POLY_OPA_DISP = KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->questPageVtx,
-                                                          QUEST_STATUS_TEXS(gSaveContext.language));
+            if (PAGE_BG_IN_VIEW(pauseCtx, PAUSE_QUEST, pauseCtx->questPagePitch)) {
+                POLY_OPA_DISP = KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->questPageVtx,
+                                                              QUEST_STATUS_TEXS(gSaveContext.language));
+            }
 
             KaleidoScope_DrawQuestStatus(play, gfxCtx);
         }
@@ -1418,8 +1433,10 @@ void KaleidoScope_DrawPages(PlayState* play, GraphicsContext* gfxCtx) {
 
             MATRIX_FINALIZE_AND_LOAD(POLY_OPA_DISP++, gfxCtx, "../z_kaleido_scope_PAL.c", 1243);
 
-            POLY_OPA_DISP =
-                KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->mapPageVtx, MAP_TEXS(gSaveContext.language));
+            if (PAGE_BG_IN_VIEW(pauseCtx, PAUSE_MAP, pauseCtx->mapPagePitch)) {
+                POLY_OPA_DISP =
+                    KaleidoScope_DrawPageSections(POLY_OPA_DISP, pauseCtx->mapPageVtx, MAP_TEXS(gSaveContext.language));
+            }
 
             if (sInDungeonScene) {
                 KaleidoScope_DrawDungeonMap(play, gfxCtx);

@@ -18,6 +18,13 @@
     ((key) < (vtxList)[COLPOLY_VTX_INDEX((poly)->flags_vIA)].y &&                                                      \
      (key) < (vtxList)[COLPOLY_VTX_INDEX((poly)->flags_vIB)].y && (key) < (vtxList)[(poly)->vIC].y)
 
+/* the hottest poly list loops: ARM code in ITCM with AUDIO_HW; without it the mixer's kernels take that room */
+#ifdef AUDIO_HW
+#define BGCHECK_ITCM __attribute__((section(".itcm.bgcheck"), target("arm"), noinline))
+#else
+#define BGCHECK_ITCM __attribute__((noinline))
+#endif
+
 #endif
 #include "bgcheck.h"
 #include "play_state.h"
@@ -411,6 +418,30 @@ f32 Math3D_Planef(f32 nx, f32 ny, f32 nz, f32 originDist, Vec3f* pointOnPlane); 
 #define BGCHECK_MEMO_DIST_PLANE(m, originDist, p) \
     ((m)->normZero ? 0.0f : Math3D_Planef((m)->nx, (m)->ny, (m)->nz, (originDist), (p)) / (m)->normMag)
 
+typedef struct BgCheckSquare {
+    u32 a, b, r, valid;
+    s32 minA, maxA, minB, maxB;
+} BgCheckSquare;
+
+/* the four float tests as s16 bounds (Port_SqLast), for the last (a, b, radius): a poly list is walked with the same
+ * point and radius */
+static BgCheckSquare* BgCheck_Square(f32 a, f32 b, f32 radius) {
+    static BgCheckSquare sLast;
+    u32 ka = *(u32*)&a, kb = *(u32*)&b, kr = *(u32*)&radius;
+
+    if (!sLast.valid || sLast.a != ka || sLast.b != kb || sLast.r != kr) {
+        sLast.a = ka;
+        sLast.b = kb;
+        sLast.r = kr;
+        sLast.valid = true;
+        sLast.minA = Port_SqLast(true, a, radius);      /* (min - radius) <= a  <=>  min <= this */
+        sLast.maxA = Port_SqLast(false, a, radius) + 1; /* (max + radius) >= a  <=>  max >= this */
+        sLast.minB = Port_SqLast(true, b, radius);
+        sLast.maxB = Port_SqLast(false, b, radius) + 1;
+    }
+    return &sLast;
+}
+
 /**
  * DSi: the bounding-square test that Math3D_TriChkPointPara{X,Y,Z}Impl starts with (Math3D_CirSquareVsTriSquare),
  * on the s16 vertices before they are converted: s16 -> f32 is exact and keeps the order, so the min and max are the
@@ -418,17 +449,11 @@ f32 Math3D_Planef(f32 nx, f32 ny, f32 nz, f32 originDist, Vec3f* pointOnPlane); 
  * that fails it gives false before any vertex conversion; one that passes runs the full check unchanged. `ca`/`cb`: vertex components (0 x, 1 y, 2 z).
  */
 static s32 BgCheck_PolySquareChk(CollisionPoly* poly, Vec3s* vtxList, s32 ca, s32 cb, f32 a, f32 b, f32 radius) {
-    /* the four float tests as s16 bounds (Port_SqLast), for the last (a, b, radius): a poly list is walked with the
-     * same point and radius */
-    static struct {
-        u32 a, b, r, valid;
-        s32 minA, maxA, minB, maxB;
-    } sLast;
+    BgCheckSquare* sq = BgCheck_Square(a, b, radius);
     s16* v0 = &vtxList[COLPOLY_VTX_INDEX(poly->flags_vIA)].x;
     s16* v1 = &vtxList[COLPOLY_VTX_INDEX(poly->flags_vIB)].x;
     s16* v2 = &vtxList[poly->vIC].x;
     s32 minA = v0[ca], maxA = minA, minB = v0[cb], maxB = minB, t;
-    u32 ka = *(u32*)&a, kb = *(u32*)&b, kr = *(u32*)&radius;
 
     t = v1[ca];
     if (t < minA) {
@@ -454,17 +479,7 @@ static s32 BgCheck_PolySquareChk(CollisionPoly* poly, Vec3s* vtxList, s32 ca, s3
     } else if (t > maxB) {
         maxB = t;
     }
-    if (!sLast.valid || sLast.a != ka || sLast.b != kb || sLast.r != kr) {
-        sLast.a = ka;
-        sLast.b = kb;
-        sLast.r = kr;
-        sLast.valid = true;
-        sLast.minA = Port_SqLast(true, a, radius);      /* (min - radius) <= a  <=>  min <= this */
-        sLast.maxA = Port_SqLast(false, a, radius) + 1; /* (max + radius) >= a  <=>  max >= this */
-        sLast.minB = Port_SqLast(true, b, radius);
-        sLast.maxB = Port_SqLast(false, b, radius) + 1;
-    }
-    return minA <= sLast.minA && maxA >= sLast.maxA && minB <= sLast.minB && maxB >= sLast.maxB;
+    return minA <= sq->minA && maxA >= sq->maxA && minB <= sq->minB && maxB >= sq->maxB;
 }
 #endif
 
@@ -711,6 +726,55 @@ void StaticLookup_AddPoly(StaticLookup* lookup, CollisionContext* colCtx, Collis
     }
 }
 
+#ifdef __DSI__
+typedef struct BgCheckScan {
+    const SSNode* nodes;
+    const CollisionPoly* polys;
+    const Vec3s* vtx;
+    u32 skip;   // flags_vIA bits that exclude a poly
+    s32 ground; // skip polys with normal.y < 0
+    s32 yKey;   // Port_FLtKeyS16(pos->y)
+    const BgCheckSquare* sq; // of (z, x)
+} BgCheckScan;
+
+/* From `node` on, the first node whose poly passes the integer tests of BgCheck_RaycastDownStaticList and
+ * CollisionPoly_CheckYIntersect's square; SS_NULL at the end of the list or at a poly that is above the point */
+BGCHECK_ITCM static u32 BgCheck_ScanDown(const BgCheckScan* q, u32 node) {
+    const SSNode* nodes = q->nodes;
+    const BgCheckSquare* sq = q->sq;
+
+    do {
+        const CollisionPoly* poly = &q->polys[nodes[node].polyId];
+
+        if (!(poly->flags_vIA & q->skip) && !(q->ground && poly->normal.y < 0)) {
+            const Vec3s* v0 = &q->vtx[COLPOLY_VTX_INDEX(poly->flags_vIA)];
+            const Vec3s* v1 = &q->vtx[COLPOLY_VTX_INDEX(poly->flags_vIB)];
+            const Vec3s* v2 = &q->vtx[poly->vIC];
+            s32 t = q->yKey;
+
+            if (t < v0->y && t < v1->y && t < v2->y) {
+                return SS_NULL;
+            }
+            t = sq->minA; /* min(z) <= t */
+            if (v0->z <= t || v1->z <= t || v2->z <= t) {
+                t = sq->maxA; /* max(z) >= t */
+                if (v0->z >= t || v1->z >= t || v2->z >= t) {
+                    t = sq->minB;
+                    if (v0->x <= t || v1->x <= t || v2->x <= t) {
+                        t = sq->maxB;
+                        if (v0->x >= t || v1->x >= t || v2->x >= t) {
+                            return node;
+                        }
+                    }
+                }
+            }
+        }
+        node = nodes[node].next;
+    } while (node != SS_NULL);
+    return SS_NULL;
+}
+#endif
+
 /**
  * Locates the closest static poly directly underneath `pos`, starting at list `ssList`
  * returns yIntersect of the closest poly, or `yIntersectMin`
@@ -729,11 +793,39 @@ f32 BgCheck_RaycastDownStaticList(CollisionContext* colCtx, u16 xpFlags, SSList*
         return result;
     }
 
-    curNode = &colCtx->polyNodes.tbl[ssList->head];
 #ifdef __DSI__
     {
-        s32 yKey = Port_FLtKeyS16(*(u32*)&pos->y);
+        CollisionHeader* colHeader = colCtx->colHeader;
+        BgCheckScan q;
+        u32 node = ssList->head;
+
+        q.nodes = colCtx->polyNodes.tbl;
+        q.polys = colHeader->polyList;
+        q.vtx = colHeader->vtxList;
+        q.skip = (xpFlags & 7) << 13;
+        q.ground = groundChk & BGCHECK_GROUND_CHECK_ON;
+        q.yKey = Port_FLtKeyS16(*(u32*)&pos->y);
+        q.sq = BgCheck_Square(pos->z, pos->x, chkDist);
+
+        while ((node = BgCheck_ScanDown(&q, node)) != SS_NULL) {
+            CollisionPoly* poly = &colHeader->polyList[q.nodes[node].polyId];
+
+            if (CollisionPoly_CheckYIntersect(poly, colHeader->vtxList, pos->x, pos->z, &yIntersect, chkDist) == true) {
+                // if poly is closer to pos without going over
+                if (yIntersect < pos->y && result < yIntersect) {
+                    result = yIntersect;
+                    *outPoly = poly;
+                }
+            }
+            node = q.nodes[node].next;
+            if (node == SS_NULL) {
+                break;
+            }
+        }
+        return result;
+    }
 #endif
+    curNode = &colCtx->polyNodes.tbl[ssList->head];
 
     while (true) {
         polyId = curNode->polyId;
@@ -747,13 +839,9 @@ f32 BgCheck_RaycastDownStaticList(CollisionContext* colCtx, u16 xpFlags, SSList*
             continue;
         }
 
-#ifdef __DSI__
-        if (BGCHECK_KEY_BELOW_POLY(yKey, colCtx->colHeader->vtxList, &colCtx->colHeader->polyList[polyId])) {
-#else
         if (pos->y < colCtx->colHeader->vtxList[COLPOLY_VTX_INDEX(colCtx->colHeader->polyList[polyId].flags_vIA)].y &&
             pos->y < colCtx->colHeader->vtxList[COLPOLY_VTX_INDEX(colCtx->colHeader->polyList[polyId].flags_vIB)].y &&
             pos->y < colCtx->colHeader->vtxList[colCtx->colHeader->polyList[polyId].vIC].y) {
-#endif
             break;
         }
 
@@ -771,9 +859,6 @@ f32 BgCheck_RaycastDownStaticList(CollisionContext* colCtx, u16 xpFlags, SSList*
         }
         curNode = &colCtx->polyNodes.tbl[curNode->next];
     }
-#ifdef __DSI__
-    }
-#endif
     return result;
 }
 

@@ -1491,6 +1491,23 @@ void Play_Draw(PlayState* this) {
             if (this->msgCtx.ocarinaMode == OCARINA_MODE_01 || this->msgCtx.msgMode == MSGMODE_SONG_PLAYBACK) {
                 gPortInCutscene = 0;
             }
+            {
+                /* the D-pad aims from a small stick to a full one (dsi_platform.c): 1 in first person, the shooting
+                 * galleries and with the bow drawn on Epona, 2 (up / down only, left / right walks) with a drawn
+                 * weapon while Z-targeting nothing */
+                extern int gPortAiming;
+                gPortAiming = 0;
+                if (player != NULL && !IS_PAUSED(&this->pauseCtx) && this->msgCtx.msgMode == MSGMODE_NONE) {
+                    s32 drawn = func_8002DD78(player) ||
+                                ((player->stateFlags1 & PLAYER_STATE1_USING_BOOMERANG) && player->unk_834 != 0);
+                    if ((player->stateFlags1 & PLAYER_STATE1_20) ||
+                        (drawn && (player->stateFlags1 & PLAYER_STATE1_23))) {
+                        gPortAiming = 1;
+                    } else if (drawn && player->focusActor == NULL) {
+                        gPortAiming = 2;
+                    }
+                }
+            }
 #endif
             if (gSaveContext.gameMode == GAMEMODE_NORMAL) { /* black outside gameplay too (2026-10-13): the title */
                 gPortPlaySerial++; /* screen (a Play state with GAMEMODE_TITLE_SCREEN), the file select, credits */

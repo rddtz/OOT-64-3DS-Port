@@ -15,6 +15,7 @@
 #if PLATFORM_N64
 #include "n64dd.h"
 #endif
+#include "ocarina.h"
 #include "one_point_cutscene.h"
 #include "printf.h"
 #include "quake.h"
@@ -1485,6 +1486,12 @@ void Play_Draw(PlayState* this) {
             extern int gPortInCutscene;
             extern unsigned gPortPlaySerial;
             gPortInCutscene = this->csCtx.state != CS_STATE_IDLE;
+#ifdef __DSI__
+            /* C-up is only on the touch panel: a song taught in a cutscene cannot be played back without it */
+            if (this->msgCtx.ocarinaMode == OCARINA_MODE_01 || this->msgCtx.msgMode == MSGMODE_SONG_PLAYBACK) {
+                gPortInCutscene = 0;
+            }
+#endif
             if (gSaveContext.gameMode == GAMEMODE_NORMAL) { /* black outside gameplay too (2026-10-13): the title */
                 gPortPlaySerial++; /* screen (a Play state with GAMEMODE_TITLE_SCREEN), the file select, credits */
             }

@@ -21,7 +21,9 @@
 /* the hottest poly list loops: ARM code in ITCM with AUDIO_HW; without it the mixer's kernels take that room */
 #ifdef AUDIO_HW
 #define BGCHECK_ITCM __attribute__((section(".itcm.bgcheck"), target("arm"), noinline))
+#define BGCHECK_ITCM_INLINE inline __attribute__((target("arm"), always_inline))
 #else
+#define BGCHECK_ITCM_INLINE inline __attribute__((always_inline))
 #define BGCHECK_ITCM __attribute__((noinline))
 #endif
 
@@ -734,36 +736,40 @@ typedef struct BgCheckScan {
     u32 skip;   // flags_vIA bits that exclude a poly
     s32 ground; // skip polys with normal.y < 0
     s32 yKey;   // Port_FLtKeyS16(pos->y)
-    const BgCheckSquare* sq; // of (z, x)
+    const BgCheckSquare* sq;
 } BgCheckScan;
 
-/* From `node` on, the first node whose poly passes the integer tests of BgCheck_RaycastDownStaticList and
- * CollisionPoly_CheckYIntersect's square; SS_NULL at the end of the list or at a poly that is above the point */
-BGCHECK_ITCM static u32 BgCheck_ScanDown(const BgCheckScan* q, u32 node) {
+/* From `node` on, the first node whose poly passes the integer tests: the flags, then the square `sq` in the vertex
+ * components `ca` and `cb`. SS_NULL at the end of the list or at a poly that is above the point; `wall`: also at one
+ * that the flags exclude, as the wall loops test the height first */
+static BGCHECK_ITCM_INLINE u32 BgCheck_Scan(const BgCheckScan* q, u32 node, u32 ca, u32 cb, u32 wall) {
     const SSNode* nodes = q->nodes;
     const BgCheckSquare* sq = q->sq;
 
     do {
         const CollisionPoly* poly = &q->polys[nodes[node].polyId];
+        s32 skip = (poly->flags_vIA & q->skip) || (!wall && q->ground && poly->normal.y < 0);
 
-        if (!(poly->flags_vIA & q->skip) && !(q->ground && poly->normal.y < 0)) {
-            const Vec3s* v0 = &q->vtx[COLPOLY_VTX_INDEX(poly->flags_vIA)];
-            const Vec3s* v1 = &q->vtx[COLPOLY_VTX_INDEX(poly->flags_vIB)];
-            const Vec3s* v2 = &q->vtx[poly->vIC];
+        if (wall || !skip) {
+            const s16* v0 = &q->vtx[COLPOLY_VTX_INDEX(poly->flags_vIA)].x;
+            const s16* v1 = &q->vtx[COLPOLY_VTX_INDEX(poly->flags_vIB)].x;
+            const s16* v2 = &q->vtx[poly->vIC].x;
             s32 t = q->yKey;
 
-            if (t < v0->y && t < v1->y && t < v2->y) {
+            if (t < v0[1] && t < v1[1] && t < v2[1]) {
                 return SS_NULL;
             }
-            t = sq->minA; /* min(z) <= t */
-            if (v0->z <= t || v1->z <= t || v2->z <= t) {
-                t = sq->maxA; /* max(z) >= t */
-                if (v0->z >= t || v1->z >= t || v2->z >= t) {
-                    t = sq->minB;
-                    if (v0->x <= t || v1->x <= t || v2->x <= t) {
-                        t = sq->maxB;
-                        if (v0->x >= t || v1->x >= t || v2->x >= t) {
-                            return node;
+            if (!wall || !skip) {
+                t = sq->minA; /* min(a) <= t */
+                if (v0[ca] <= t || v1[ca] <= t || v2[ca] <= t) {
+                    t = sq->maxA; /* max(a) >= t */
+                    if (v0[ca] >= t || v1[ca] >= t || v2[ca] >= t) {
+                        t = sq->minB;
+                        if (v0[cb] <= t || v1[cb] <= t || v2[cb] <= t) {
+                            t = sq->maxB;
+                            if (v0[cb] >= t || v1[cb] >= t || v2[cb] >= t) {
+                                return node;
+                            }
                         }
                     }
                 }
@@ -772,6 +778,21 @@ BGCHECK_ITCM static u32 BgCheck_ScanDown(const BgCheckScan* q, u32 node) {
         node = nodes[node].next;
     } while (node != SS_NULL);
     return SS_NULL;
+}
+
+/* BgCheck_RaycastDownStaticList: the square of CollisionPoly_CheckYIntersect */
+BGCHECK_ITCM static u32 BgCheck_ScanDown(const BgCheckScan* q, u32 node) {
+    return BgCheck_Scan(q, node, 2, 0, false);
+}
+
+/* BgCheck_SphVsStaticWall: the squares of CollisionPoly_CheckZIntersectApprox and CollisionPoly_CheckXIntersectApprox,
+ * tested before the float work; nothing before those two calls has an effect */
+BGCHECK_ITCM static u32 BgCheck_ScanWallZ(const BgCheckScan* q, u32 node) {
+    return BgCheck_Scan(q, node, 0, 1, true);
+}
+
+BGCHECK_ITCM static u32 BgCheck_ScanWallX(const BgCheckScan* q, u32 node) {
+    return BgCheck_Scan(q, node, 1, 2, true);
 }
 #endif
 
@@ -1052,7 +1073,8 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
     f32 xMin;
     f32 xMax;
 #ifdef __DSI__
-    s32 yKey;
+    BgCheckScan q;
+    u32 node;
     BgCheckNormMemo* nm;
 #endif
 
@@ -1062,7 +1084,12 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
     }
     resultPos = *pos;
 #ifdef __DSI__
-    yKey = Port_FLtKeyS16(*(u32*)&pos->y);
+    q.nodes = colCtx->polyNodes.tbl;
+    q.polys = colCtx->colHeader->polyList;
+    q.vtx = colCtx->colHeader->vtxList;
+    q.skip = (xpFlags & 7) << 13;
+    q.ground = 0;
+    q.yKey = Port_FLtKeyS16(*(u32*)&pos->y);
 #endif
 
     polyList = colCtx->colHeader->polyList;
@@ -1070,16 +1097,22 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
     curNode = &colCtx->polyNodes.tbl[lookup->wall.head];
 
     while (true) {
-        polyId = curNode->polyId;
-        curPoly = &polyList[polyId];
 #ifdef __DSI__
-        if (BGCHECK_KEY_BELOW_POLY(yKey, vtxList, curPoly)) {
-#else
-        if (pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIA)].y &&
-            pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIB)].y && pos->y < vtxList[curPoly->vIC].y) {
-#endif
+        q.sq = BgCheck_Square(resultPos.x, pos->y, 1.0f);
+        node = BgCheck_ScanWallZ(&q, curNode - q.nodes);
+        if (node == SS_NULL) {
             break;
         }
+        curNode = &colCtx->polyNodes.tbl[node];
+#endif
+        polyId = curNode->polyId;
+        curPoly = &polyList[polyId];
+#ifndef __DSI__
+        if (pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIA)].y &&
+            pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIB)].y && pos->y < vtxList[curPoly->vIC].y) {
+            break;
+        }
+#endif
 
 #ifdef __DSI__
         nm = BgCheck_NormMemo(curPoly);
@@ -1170,16 +1203,22 @@ s32 BgCheck_SphVsStaticWall(StaticLookup* lookup, CollisionContext* colCtx, u16 
     curNode = &colCtx->polyNodes.tbl[lookup->wall.head];
 
     while (true) {
-        polyId = curNode->polyId;
-        curPoly = &polyList[polyId];
 #ifdef __DSI__
-        if (BGCHECK_KEY_BELOW_POLY(yKey, vtxList, curPoly)) {
-#else
-        if (pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIA)].y &&
-            pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIB)].y && pos->y < vtxList[curPoly->vIC].y) {
-#endif
+        q.sq = BgCheck_Square(pos->y, resultPos.z, 1.0f);
+        node = BgCheck_ScanWallX(&q, curNode - q.nodes);
+        if (node == SS_NULL) {
             break;
         }
+        curNode = &colCtx->polyNodes.tbl[node];
+#endif
+        polyId = curNode->polyId;
+        curPoly = &polyList[polyId];
+#ifndef __DSI__
+        if (pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIA)].y &&
+            pos->y < vtxList[COLPOLY_VTX_INDEX(curPoly->flags_vIB)].y && pos->y < vtxList[curPoly->vIC].y) {
+            break;
+        }
+#endif
 
 #ifdef __DSI__
         nm = BgCheck_NormMemo(curPoly);

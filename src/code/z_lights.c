@@ -177,6 +177,49 @@ void Lights_BindDirectional(Lights* lights, LightParams* params, Vec3f* vec) {
     }
 }
 
+#if PLATFORM_N64 && defined(__DSI__)
+/* PORT: from `node` on, the first light that is directional or passes the integer test of Lights_BindPoint, in one loop:
+ * every actor walks every light, few are in range. Each |d| <= r <= 32770, so the squares fit in 32 bits. ARM code in
+ * ITCM with AUDIO_HW (without it the mixer's kernels take that room). */
+#ifdef AUDIO_HW
+__attribute__((section(".itcm.lights"), target("arm"), noinline))
+#endif
+static LightNode* Lights_NextInRange(LightNode* node, const Vec3i* pos) {
+    s32 x = pos->x;
+    s32 y = pos->y;
+    s32 z = pos->z;
+
+    for (; node != NULL; node = node->next) {
+        const LightInfo* info = node->info;
+        s32 r = info->params.point.radius;
+        s32 dx;
+        s32 dy;
+        s32 dz;
+
+        if (info->type == LIGHT_DIRECTIONAL) {
+            break;
+        }
+        r = (r < 0 ? -r : r) + 2;
+        dx = info->params.point.x - x;
+        if (dx > r || dx < -r) {
+            continue;
+        }
+        dz = info->params.point.z - z;
+        if (dz > r || dz < -r) {
+            continue;
+        }
+        dy = info->params.point.y - y;
+        if (dy > r || dy < -r) {
+            continue;
+        }
+        if ((u32)(dx * dx) + (u32)(dy * dy) + (u32)(dz * dz) <= (u32)(r * r)) {
+            break;
+        }
+    }
+    return node;
+}
+#endif
+
 /**
  * For every light in a provided list, try to find a free slot in the provided Lights group and bind
  * a light to it. Then apply color and positional/directional info for each light
@@ -188,11 +231,26 @@ void Lights_BindDirectional(Lights* lights, LightParams* params, Vec3f* vec) {
 void Lights_BindAll(Lights* lights, LightNode* listHead, Vec3f* vec) {
     LightsBindFunc bindFuncs[] = { Lights_BindPoint, Lights_BindDirectional, Lights_BindPoint };
     LightInfo* info;
+#if PLATFORM_N64 && defined(__DSI__)
+    Vec3i pos;
+
+    if (vec != NULL) {
+        pos.x = (s32)vec->x;
+        pos.y = (s32)vec->y;
+        pos.z = (s32)vec->z;
+        listHead = Lights_NextInRange(listHead, &pos);
+    }
+#endif
 
     while (listHead != NULL) {
         info = listHead->info;
         bindFuncs[info->type](lights, &info->params, vec);
         listHead = listHead->next;
+#if PLATFORM_N64 && defined(__DSI__)
+        if (vec != NULL) {
+            listHead = Lights_NextInRange(listHead, &pos);
+        }
+#endif
     }
 }
 

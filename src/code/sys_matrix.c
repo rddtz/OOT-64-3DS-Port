@@ -50,6 +50,57 @@ static s32 Matrix_RotateZeros(f32* e1, f32* e2, f32 sin, f32 cos) {
     *(u32*)e2 = (b ^ c) & ~(a ^ s) & 0x80000000; /* -0 only from -0 - +0 */
     return true;
 }
+
+#define MATRIX_BITS(f) (*(u32*)&(f))
+#define MATRIX_NZ_FINITE(u) (((u) << 1) - 1 < 0xFF000000u - 1) /* neither a zero nor an infinity or NaN */
+
+/* Three rows of two columns rotated by sin and cos. With no rotation (sin 0, cos 1; limbs often have it) a row of
+ * nonzero finite values stays as it is */
+static void Matrix_RotateRows(f32* a, f32* b, f32 sin, f32 cos) {
+    u32 n = 3;
+
+    if (MATRIX_BITS(sin) == 0 && MATRIX_BITS(cos) == 0x3F800000) {
+        for (; n != 0 && MATRIX_NZ_FINITE(MATRIX_BITS(*a)) && MATRIX_NZ_FINITE(MATRIX_BITS(*b)); n--) {
+            a++;
+            b++;
+        }
+        if (n == 0) {
+            return;
+        }
+    }
+    for (; n != 0; n--, a++, b++) {
+        f32 t1 = *a;
+        f32 t2 = *b;
+
+        *a = t1 * cos + t2 * sin;
+        *b = t2 * cos - t1 * sin;
+    }
+}
+
+/* The translation column of m * translation(x, 0, 0), most limbs' offset: w + ((x * mx + 0) + 0) is w + x * mx if the
+ * product is not a zero and the other columns are finite. Any other v: the full sums */
+static void Matrix_TranslateRows(MtxF* mf, const f32* v) {
+    u32 n = 3;
+    f32* m = &mf->xx;
+
+    if (((MATRIX_BITS(v[1]) | MATRIX_BITS(v[2])) << 1) == 0) {
+        for (; n != 0; n--, m++) {
+            f32 p = m[0] * v[0];
+
+            if (!MATRIX_NZ_FINITE(MATRIX_BITS(p)) || (MATRIX_BITS(m[4]) << 1) >= 0xFF000000u ||
+                (MATRIX_BITS(m[8]) << 1) >= 0xFF000000u) {
+                break;
+            }
+            m[12] += p;
+        }
+        if (n == 0) {
+            return;
+        }
+    }
+    for (; n != 0; n--, m++) {
+        m[12] += m[0] * v[0] + m[4] * v[1] + m[8] * v[2];
+    }
+}
 #endif
 
 void Matrix_Push(void) {
@@ -474,23 +525,8 @@ void Matrix_TranslateRotateZYX(Vec3f* translation, Vec3s* rotation) {
         u32 wx = PORT_F32_U(cmf->wx), wy = PORT_F32_U(cmf->wy), wz = PORT_F32_U(cmf->wz);
         u32 s = PORT_F32_U(sin), c = PORT_F32_U(cos);
 
-        temp1 = cmf->xx;
-        temp2 = cmf->xy;
-        cmf->xw += temp1 * translation->x + temp2 * translation->y + cmf->xz * translation->z;
-        cmf->xx = temp1 * cos + temp2 * sin;
-        cmf->xy = temp2 * cos - temp1 * sin;
-
-        temp1 = cmf->yx;
-        temp2 = cmf->yy;
-        cmf->yw += temp1 * translation->x + temp2 * translation->y + cmf->yz * translation->z;
-        cmf->yx = temp1 * cos + temp2 * sin;
-        cmf->yy = temp2 * cos - temp1 * sin;
-
-        temp1 = cmf->zx;
-        temp2 = cmf->zy;
-        cmf->zw += temp1 * translation->x + temp2 * translation->y + cmf->zz * translation->z;
-        cmf->zx = temp1 * cos + temp2 * sin;
-        cmf->zy = temp2 * cos - temp1 * sin;
+        Matrix_TranslateRows(cmf, &translation->x);
+        Matrix_RotateRows(&cmf->xx, &cmf->xy, sin, cos);
 
         /* ww += zeros: unchanged */
         {

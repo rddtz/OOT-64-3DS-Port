@@ -1585,6 +1585,8 @@ void Play_Draw(PlayState* this) {
 
             TransitionFade_Draw(&this->transitionFadeFlash, &gfxP);
 
+#ifndef __DSI__ /* reads the N64 framebuffer back, which the DSi does not have: it covered The End and Zelda's
+                 * flashback with a flat colour. They show in colour, without the sepia / grey tint */
 #if PLATFORM_N64
             if (gVisMonoColor.a != 0)
 #else
@@ -1594,6 +1596,7 @@ void Play_Draw(PlayState* this) {
                 gPlayVisMono.vis.primColor.rgba = gVisMonoColor.rgba;
                 VisMono_Draw(&gPlayVisMono, &gfxP);
             }
+#endif
 
             gSPEndDisplayList(gfxP++);
             Gfx_Close(sp1CC, gfxP);

@@ -439,6 +439,11 @@ void PortSram_Tick(void) {
         sSramDirty = 0;
     }
 }
+#ifdef __DSI__
+int PortSram_Pending(void) { /* a save not yet on the card: the lid waits for it (dsi_platform.c) */
+    return sSramDirty;
+}
+#endif
 void PortSram_FlushNow(void) {
     if (sSramDirty) {
         SramFlush();
